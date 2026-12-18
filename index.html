@@ -37,10 +37,13 @@
     <div class="np-inner">
       <button id="npClose" class="icon-btn np-close" aria-label="Close Now Playing"></button>
       <div class="np-art-box" id="npArt"></div>
-      <div class="np-meta">
-        <div id="npTitle"></div>
-        <button id="npArtist" data-act="artist"></button>
-        <button id="npAlbum"></button>
+      <div class="np-meta-row">
+        <div class="np-meta">
+          <div id="npTitle"></div>
+          <button id="npArtist" data-act="artist"></button>
+          <button id="npAlbum"></button>
+        </div>
+        <button id="npMore" class="icon-btn np-more" aria-label="More options"></button>
       </div>
       <div class="np-seek">
         <input id="npSeek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Song position">
@@ -55,6 +58,10 @@
         <button id="npRepeat" class="icon-btn mode music-only" aria-label="Repeat"></button>
         <button id="npFwd" class="icon-btn mode book-only" aria-label="Forward 15 seconds"></button>
       </div>
+      <div class="np-bottom">
+        <span></span>
+        <button id="npQueue" class="icon-btn" aria-label="Up Next"></button>
+      </div>
     </div>
   </section>
 
@@ -63,6 +70,9 @@
     <button id="zoomClose" class="icon-btn" aria-label="Close"></button>
   </div>
 
+  <section id="upnext" aria-label="Up Next"></section>
+  <div id="sheetBackdrop"></div>
+  <div id="sheet" role="dialog" aria-label="Options"></div>
   <div id="importOverlay"></div>
   <div id="updateBar"></div>
   <div id="toast" role="status"></div>

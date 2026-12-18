@@ -2,6 +2,12 @@
 //
 // One <audio> element plays everything. iOS keeps a single element playing in the background
 // reliably, and swapping its source when a song ends works with the screen off.
+//
+// What plays next comes from two lists, like Apple Music:
+//   • upNext  — "Playing Next": songs you added with Play Next / Play Last. These go first.
+//   • queue   — "Continue Playing": the album, artist, playlist or song list you started.
+//               index points at the last song played from it.
+// Starting a different album replaces `queue` but keeps your `upNext` songs.
 
 import * as db from './db.js';
 
@@ -15,9 +21,13 @@ export class Player extends EventTarget {
     super();
     this.audio = audio;
     this.lib = getLibrary;
-    this.queue = [];        // track ids in play order
-    this.original = [];     // order before shuffling
-    this.index = -1;
+    this.queue = [];        // "Continue Playing" track ids, in play order
+    this.original = [];     // the same list before shuffling
+    this.index = -1;        // position in queue of the last song played from it
+    this.upNext = [];       // "Playing Next" track ids
+    this.nowId = null;      // the song loaded right now
+    this.fromUpNext = false;// true when the current song came from upNext
+    this.context = '';      // name of what's playing, e.g. an album title
     this.shuffle = false;
     this.repeat = 'off';    // 'off' | 'all' | 'one'
     this.objectUrl = null;
@@ -28,10 +38,13 @@ export class Player extends EventTarget {
     this.bindMediaSession();
   }
 
-  get current() { return this.index >= 0 ? this.lib().tracks.get(this.queue[this.index]) : null; }
+  get current() { return this.nowId ? this.lib().tracks.get(this.nowId) || null : null; }
   get playing() { return !!this.objectUrl && !this.audio.paused && !this.audio.ended; }
+  // The rest of the album/playlist after the current point.
+  get continuing() { return this.queue.slice(this.index + 1); }
 
   emit(type) { this.dispatchEvent(new Event(type)); }
+  changed() { this.save(); this.emit('queue'); }
 
   // Call from the first user tap so audio is allowed to start later without another tap.
   unlock() {
@@ -45,20 +58,40 @@ export class Player extends EventTarget {
 
   // ---------- starting playback ----------
 
-  playList(ids, startIndex = 0, { shuffle = false, resumeAt = 0 } = {}) {
+  playList(ids, startIndex = 0, { shuffle = false, resumeAt = 0, label = '' } = {}) {
     if (!ids.length) return;
     this.original = ids.slice();
     this.shuffle = shuffle;
+    this.context = label;
     if (shuffle) {
-      const first = startIndex >= 0 && !Number.isNaN(startIndex) ? ids[startIndex] : null;
-      const rest = ids.filter((_, i) => i !== startIndex || first === null);
+      const first = startIndex >= 0 ? ids[startIndex] : null;
+      const rest = first ? ids.filter((_, i) => i !== startIndex) : ids;
       this.queue = first ? [first, ...shuffled(rest)] : shuffled(ids);
       this.index = 0;
     } else {
       this.queue = ids.slice();
-      this.index = Math.max(0, startIndex);
+      this.index = Math.min(Math.max(0, startIndex), ids.length - 1);
     }
+    this.nowId = this.queue[this.index];
+    this.fromUpNext = false;
     this.load(true, resumeAt);
+    this.emit('queue');
+  }
+
+  // Play Next: right after the current song (before anything queued earlier).
+  playNext(ids, label = '') {
+    if (!ids.length) return;
+    if (!this.current) { this.playList(ids, 0, { label }); return; }
+    this.upNext.unshift(...ids);
+    this.changed();
+  }
+
+  // Play Last: after everything already in Playing Next.
+  playLast(ids, label = '') {
+    if (!ids.length) return;
+    if (!this.current) { this.playList(ids, 0, { label }); return; }
+    this.upNext.push(...ids);
+    this.changed();
   }
 
   async load(autoplay, resumeAt = 0) {
@@ -101,28 +134,63 @@ export class Player extends EventTarget {
   pause() { this.audio.pause(); }
 
   next(fromEnded = false) {
-    if (!this.queue.length) return;
-    if (this.index < this.queue.length - 1) this.index++;
-    else if (this.repeat === 'all' || !fromEnded) this.index = 0;
-    else { // reached the end with repeat off: stop on the first song
-      this.index = 0;
-      this.load(false);
+    if (this.upNext.length) {
+      this.nowId = this.upNext.shift();
+      this.fromUpNext = true;
+      this.load(true);
+      this.emit('queue');
       return;
     }
+    if (!this.queue.length) { if (!fromEnded) return; this.audio.currentTime = 0; return; }
+    if (this.index < this.queue.length - 1) this.index++;
+    else if (this.repeat === 'all' || !fromEnded) this.index = 0;
+    else { // reached the end with repeat off: stop, ready on the first song
+      this.index = 0;
+      this.nowId = this.queue[0];
+      this.fromUpNext = false;
+      this.load(false);
+      this.emit('queue');
+      return;
+    }
+    this.nowId = this.queue[this.index];
+    this.fromUpNext = false;
     this.load(true);
+    this.emit('queue');
   }
 
   prev() {
-    if (!this.queue.length) return;
-    if (this.audio.currentTime > 3 || this.index === 0) { this.audio.currentTime = 0; this.play(); return; }
-    this.index--;
-    this.load(true);
+    if (!this.current) return;
+    const restart = () => { this.audio.currentTime = 0; this.play(); };
+    if (this.audio.currentTime > 3) { restart(); return; }
+    if (this.fromUpNext) {
+      // Step back out of the queued song to the album song that was playing before it.
+      if (this.index >= 0 && this.queue[this.index]) {
+        this.upNext.unshift(this.nowId);
+        this.nowId = this.queue[this.index];
+        this.fromUpNext = false;
+        this.load(true);
+        this.emit('queue');
+      } else restart();
+      return;
+    }
+    if (this.index > 0) {
+      this.index--;
+      this.nowId = this.queue[this.index];
+      this.load(true);
+      this.emit('queue');
+    } else restart();
   }
 
   seek(seconds) {
     if (!Number.isFinite(seconds)) return;
     this.audio.currentTime = Math.max(0, Math.min(seconds, this.audio.duration || seconds));
     this.listen.lastTime = this.audio.currentTime;
+  }
+
+  skip(seconds) {
+    if (!this.current) return;
+    this.seek((this.audio.currentTime || 0) + seconds);
+    this.updatePosition();
   }
 
   toggleShuffle() {
@@ -134,10 +202,10 @@ export class Player extends EventTarget {
       this.index = cur ? 0 : -1;
     } else {
       this.queue = this.original.slice();
-      this.index = Math.max(0, this.queue.indexOf(cur));
+      this.index = this.queue.indexOf(cur);
     }
-    this.save();
-    this.emit('change');
+    this.changed();
+    this.emit('state');
   }
 
   cycleRepeat() {
@@ -146,22 +214,64 @@ export class Player extends EventTarget {
     this.emit('state');
   }
 
+  // ---------- editing Up Next ----------
+
+  // Play a song from Playing Next right now (it leaves the list).
+  jumpUpNext(i) {
+    const [id] = this.upNext.splice(i, 1);
+    if (!id) return;
+    this.nowId = id;
+    this.fromUpNext = true;
+    this.load(true);
+    this.emit('queue');
+  }
+  // Jump ahead in Continue Playing (songs in between are skipped, like Apple Music).
+  jumpContinuing(i) {
+    const target = this.index + 1 + i;
+    if (target >= this.queue.length) return;
+    this.index = target;
+    this.nowId = this.queue[target];
+    this.fromUpNext = false;
+    this.load(true);
+    this.emit('queue');
+  }
+  removeUpNext(i) { this.upNext.splice(i, 1); this.changed(); }
+  moveUpNext(from, to) { move(this.upNext, from, to); this.changed(); }
+  clearUpNext() { this.upNext = []; this.changed(); }
+  removeContinuing(i) {
+    const [id] = this.queue.splice(this.index + 1 + i, 1);
+    const o = this.original.indexOf(id);
+    if (o >= 0) this.original.splice(o, 1);
+    this.changed();
+  }
+  moveContinuing(from, to) {
+    const base = this.index + 1;
+    move(this.queue, base + from, base + to);
+    if (!this.shuffle) this.original = this.queue.slice();
+    this.changed();
+  }
+
   // Remove songs that no longer exist (after deleting music).
   forget(validIds) {
-    const cur = this.queue[this.index];
+    const ctxCur = this.queue[this.index];
     this.queue = this.queue.filter((id) => validIds.has(id));
     this.original = this.original.filter((id) => validIds.has(id));
-    this.index = this.queue.indexOf(cur);
-    if (this.index < 0) {
+    this.upNext = this.upNext.filter((id) => validIds.has(id));
+    this.index = this.queue.indexOf(ctxCur);
+    if (this.nowId && !validIds.has(this.nowId)) {
+      // The song that was playing was deleted: stop, and get the next one ready (paused).
       this.audio.pause();
       this.audio.removeAttribute('src');
       this.audio.load();
       if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
       this.objectUrl = null;
-      this.queue = [];
-      this.original = [];
+      this.loaded = null;
+      this.nowId = null;
+      if (this.upNext.length) { this.nowId = this.upNext.shift(); this.fromUpNext = true; }
+      else if (this.index + 1 < this.queue.length) { this.index++; this.nowId = this.queue[this.index]; this.fromUpNext = false; }
+      if (this.nowId) this.load(false);
     }
-    this.save();
+    this.changed();
     this.emit('change');
   }
 
@@ -170,7 +280,8 @@ export class Player extends EventTarget {
   save() {
     try {
       localStorage.setItem(STATE_KEY, JSON.stringify({
-        queue: this.queue, original: this.original, index: this.index,
+        queue: this.queue, original: this.original, index: this.index, upNext: this.upNext,
+        nowId: this.nowId, fromUpNext: this.fromUpNext, context: this.context,
         shuffle: this.shuffle, repeat: this.repeat, time: this.audio.currentTime || 0,
       }));
     } catch { /* storage full: not critical */ }
@@ -181,12 +292,18 @@ export class Player extends EventTarget {
       const s = JSON.parse(localStorage.getItem(STATE_KEY) || 'null');
       if (!s) return;
       const tracks = this.lib().tracks;
-      this.queue = (s.queue || []).filter((id) => tracks.has(id));
-      this.original = (s.original || []).filter((id) => tracks.has(id));
+      const ok = (id) => tracks.has(id);
+      const ctxCur = (s.queue || [])[s.index];
+      this.queue = (s.queue || []).filter(ok);
+      this.original = (s.original || []).filter(ok);
+      this.upNext = (s.upNext || []).filter(ok);
+      this.index = this.queue.indexOf(ctxCur);
       this.shuffle = !!s.shuffle;
       this.repeat = s.repeat || 'off';
-      this.index = this.queue.indexOf((s.queue || [])[s.index]);
-      if (this.index >= 0) this.load(false, s.time || 0);
+      this.context = s.context || '';
+      this.nowId = ok(s.nowId) ? s.nowId : (this.queue[this.index] || null); // older saves had no nowId
+      this.fromUpNext = !!s.fromUpNext && this.nowId !== this.queue[this.index];
+      if (this.nowId) this.load(false, s.time || 0);
     } catch { /* ignore a corrupted saved state */ }
   }
 
@@ -198,7 +315,7 @@ export class Player extends EventTarget {
       if (a.src === SILENCE) return;
       this.finishListen();
       const t = this.loaded;
-      if (t && t.isBook && this.index === this.queue.length - 1) { // finished the whole book
+      if (t && t.isBook && isLastChapter(this.lib(), t)) { // finished the whole book
         setBookSpot(t.albumKey, { trackId: t.id, time: 0, finished: true });
         this.loaded = null;
       }
@@ -232,8 +349,7 @@ export class Player extends EventTarget {
     const d = this.audio.duration;
     if (!t || !Number.isFinite(d) || Math.abs((t.duration || 0) - d) < 1.5) return;
     t.duration = d;
-    const { primary, owner, albumKey, art, artistKey, isBook, ...stored } = t;
-    db.put('tracks', stored).catch(() => {});
+    db.put('tracks', storedTrack(t)).catch(() => {});
   }
 
   // ---------- audiobooks: each book remembers its own spot ----------
@@ -242,14 +358,9 @@ export class Player extends EventTarget {
     const t = this.loaded;
     if (!t || !t.isBook || this.audio.src === SILENCE || this.audio.ended) return;
     const time = this.audio.currentTime || 0;
-    if (time < 1 && this.index === 0) return; // don't overwrite a saved spot with "start"
+    const book = this.lib().albums.get(t.albumKey);
+    if (time < 1 && book && book.trackIds[0] === t.id) return; // don't overwrite a saved spot with "start"
     setBookSpot(t.albumKey, { trackId: t.id, time, finished: false });
-  }
-
-  skip(seconds) {
-    if (!this.current) return;
-    this.seek((this.audio.currentTime || 0) + seconds);
-    this.updatePosition();
   }
 
   // ---------- listening history (used by the Stats page in a later phase) ----------
@@ -338,6 +449,23 @@ export class Player extends EventTarget {
       navigator.mediaSession.setPositionState({ duration: a.duration, position: Math.min(a.currentTime, a.duration), playbackRate: 1 });
     } catch { /* ignore */ }
   }
+}
+
+// The track as saved in the database, without the fields the library adds when it loads.
+export function storedTrack(t) {
+  const { primary, owner, albumKey, art, artistKey, isBook, ...stored } = t;
+  return stored;
+}
+
+function isLastChapter(lib, t) {
+  const book = lib.albums.get(t.albumKey);
+  return !!book && book.trackIds[book.trackIds.length - 1] === t.id;
+}
+
+function move(arr, from, to) {
+  if (from === to || from < 0 || from >= arr.length) return;
+  const [x] = arr.splice(from, 1);
+  arr.splice(Math.max(0, Math.min(to, arr.length)), 0, x);
 }
 
 // Saved spot per audiobook: { trackId, time, finished, at }

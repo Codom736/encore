@@ -88,6 +88,28 @@ export async function clearMusic() {
   return finished(tx);
 }
 
+// Deletes songs (their info, file and lyrics) in one go.
+export async function deleteTracks(ids) {
+  const d = await open();
+  const stores = ['tracks', 'audio', 'lyrics'];
+  const tx = d.transaction(stores, 'readwrite');
+  for (const id of ids) for (const s of stores) tx.objectStore(s).delete(id);
+  return finished(tx);
+}
+
+export async function keys(store) {
+  const d = await open();
+  return asPromise(d.transaction(store).objectStore(store).getAllKeys());
+}
+
+export async function deleteKeys(store, list) {
+  if (!list.length) return;
+  const d = await open();
+  const tx = d.transaction(store, 'readwrite');
+  for (const k of list) tx.objectStore(store).delete(k);
+  return finished(tx);
+}
+
 // Adds milliseconds to a running total in the kv store (used for listening time per day).
 export async function addToCounter(key, amount) {
   const d = await open();

@@ -29,8 +29,15 @@ Songs already imported are skipped and only the new ones are copied.
 - Each book remembers its own spot; lock screen and Now Playing show 15-second skips for books
 - Books stay out of Artists, Albums, Songs, shuffle and the music listening totals
 
+## 1.2 (Phase 2)
+- Press and hold any song, album, artist or playlist (or tap ••• on a song) for a menu:
+  Play Next, Play Last, Add to a Playlist, Go to Album/Artist, Delete from Encore
+- Up Next (button at the bottom of Now Playing): "Playing Next" for songs you queued, then
+  "Continue Playing" from the album/playlist; drag ≡ to reorder, swipe left to remove, tap to play
+- Playlists on the Library page: create, add to, reorder, rename, delete
+- Deleted songs are remembered so Sync doesn't bring them back (can be undone in Settings)
+
 ## Coming next
-2. Play Next / Play Last and an Up Next list
 3. Stats and a yearly Wrapped
 4. Lyrics (downloaded on Wi-Fi, shown offline)
 5. Polish, a fix-the-tags screen, and stats backup

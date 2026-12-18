@@ -5,8 +5,9 @@ import { buildLibrary, search, sortLetter } from './library.js';
 import { importFiles, sourceKey } from './importer.js';
 import { Player, getBookSpots, setBookSpot } from './player.js';
 import { icons } from './icons.js';
+import * as pl from './playlists.js';
 
-const APP_VERSION = '1.1.2';
+const APP_VERSION = '1.2.0';
 
 // ---------- state ----------
 
@@ -22,6 +23,7 @@ const SECTIONS = [
   { view: 'artists', label: 'Artists', icon: 'artists' },
   { view: 'albums', label: 'Albums', icon: 'albums' },
   { view: 'songs', label: 'Songs', icon: 'songs' },
+  { view: 'playlists', label: 'Playlists', icon: 'playlist' },
   { view: 'musicals', label: 'Musicals & Soundtracks', icon: 'musicals' },
   { view: 'books', label: 'Audiobooks', icon: 'book' },
 ];
@@ -145,6 +147,7 @@ function render() {
   const views = {
     home: viewHome, artists: viewArtists, albums: viewAlbums, songs: viewSongs, musicals: viewMusicals, books: viewBooks,
     search: viewSearch, artist: viewArtist, album: viewAlbum, book: viewBook, settings: viewSettings,
+    playlists: viewPlaylists, playlist: viewPlaylist,
   };
   if (!lib.tracks.size && p.view !== 'settings') content.innerHTML = viewEmpty();
   else views[p.view](p);
@@ -154,6 +157,7 @@ function render() {
 function titleOf(p) {
   if (p.view === 'artist') { const a = lib.artists.get(p.key); return a ? a.name : ''; }
   if (p.view === 'album' || p.view === 'book') { const a = lib.albums.get(p.key); return a ? a.title : ''; }
+  if (p.view === 'playlist') { const x = pl.getPlaylist(p.key); return x ? x.name : ''; }
   if (p.view === 'settings') return 'Settings';
   if (p.view === 'home') return 'Library';
   if (p.view === 'search') return 'Search';
@@ -164,21 +168,23 @@ function titleOf(p) {
 
 const largeTitle = (text, extra = '') => `<h1 class="large-title">${esc(text)}${extra}</h1>`;
 
-function songRow(t, i, { showArt = true, number = null, sub = null } = {}) {
+// Song rows: tap to play, press and hold (or tap •••) for the menu. Audiobook chapters get no menu.
+function songRow(t, i, { showArt = true, number = null, sub = null, menu = !t.isBook } = {}) {
   const playing = player.current && player.current.id === t.id;
   const lead = number !== null
     ? `<span class="track-no">${playing ? '<span class="eq"><i></i><i></i><i></i></span>' : number || ''}</span>`
     : showArt ? artTag(t.art, 'sm') : '';
-  return `<div class="row song${playing ? ' now' : ''}" data-act="play" data-i="${i}">
+  return `<div class="row song${playing ? ' now' : ''}" data-act="play" data-i="${i}"${menu ? ` data-menu="song" data-key="${t.id}"` : ''}>
     ${lead}
     <div class="row-text"><div class="row-title">${esc(t.title)}</div><div class="row-sub">${esc(sub ?? t.artist)}</div></div>
     ${number !== null ? `<span class="row-time">${fmtTime(t.duration)}</span>` : ''}
+    ${menu ? `<button class="more" data-act="menu" aria-label="More options">${icons.more}</button>` : ''}
   </div>`;
 }
 
 function artistRow(a) {
   const sub = a.kind ? a.kind : plural(a.trackIds.length, 'song');
-  return `<div class="row artist" data-act="artist" data-key="${esc(a.key)}">
+  return `<div class="row artist" data-act="artist" data-key="${esc(a.key)}" data-menu="artist">
     ${artTag(a.artId, 'sm round')}
     <div class="row-text"><div class="row-title">${esc(a.name)}</div><div class="row-sub">${a.kind ? `<span class="badge">${esc(sub)}</span>` : esc(sub)}</div></div>
     <span class="chev">${icons.back}</span>
@@ -186,7 +192,7 @@ function artistRow(a) {
 }
 
 function albumCard(al, sub) {
-  return `<div class="card" data-act="album" data-key="${esc(al.key)}">
+  return `<div class="card" data-act="album" data-key="${esc(al.key)}"${al.isBook ? '' : ' data-menu="album"'}>
     ${artTag(al.artId, 'card-art')}
     <div class="card-title">${esc(al.title)}</div>
     <div class="card-sub">${esc(sub ?? (al.show ? al.showKind : al.isBook ? `Audiobook · ${al.artistName}` : al.artistName))}</div>
@@ -265,6 +271,7 @@ function viewHome() {
   const counts = {
     artists: lib.artistList.filter((a) => !a.kind).length, albums: lib.albumList.length,
     songs: lib.songList.length, musicals: lib.showList.length, books: lib.bookList.length,
+    playlists: pl.allPlaylists().length,
   };
   content.innerHTML = largeTitle('Library')
     + `<div class="menu">${SECTIONS.map((s) => `<div class="row menu-row" data-act="open" data-view="${s.view}">
@@ -274,6 +281,89 @@ function viewHome() {
         <span class="chev">${icons.back}</span>
       </div>`).join('')}</div>`
     + (lib.recentAlbums.length ? `<h2 class="section">Recently Added</h2><div class="grid">${lib.recentAlbums.map((al) => albumCard(al)).join('')}</div>` : '');
+}
+
+// ---------- playlists ----------
+
+const playlistTracks = (p) => p.trackIds.filter((id) => lib.tracks.has(id));
+const playlistArt = (p) => { const id = playlistTracks(p).find((t) => lib.tracks.get(t).art); return id ? lib.tracks.get(id).art : null; };
+
+function viewPlaylists() {
+  const lists = pl.allPlaylists().slice().sort((a, b) => a.name.localeCompare(b.name));
+  content.innerHTML = largeTitle('Playlists')
+    + `<div class="row new-pl" data-act="new-playlist"><span class="art sm placeholder accent">${icons.plus}</span><div class="row-text"><div class="row-title accent-text">New Playlist…</div></div></div>`
+    + lists.map((p) => {
+      const n = playlistTracks(p).length;
+      return `<div class="row" data-act="playlist" data-key="${p.id}" data-menu="playlist">
+        ${artTag(playlistArt(p), 'sm')}
+        <div class="row-text"><div class="row-title">${esc(p.name)}</div><div class="row-sub">${plural(n, 'song')}</div></div>
+        <span class="chev">${icons.back}</span>
+      </div>`;
+    }).join('')
+    + (lists.length ? '' : '<p class="hint pad">Make a playlist here, or press and hold any song, album or artist and choose <b>Add to a Playlist</b>.</p>');
+}
+
+function viewPlaylist(p) {
+  const list = pl.getPlaylist(p.key);
+  if (!list) { back(); return; }
+  const ids = playlistTracks(list);
+  p.list = ids;
+  const dur = ids.reduce((s, id) => s + (lib.tracks.get(id).duration || 0), 0);
+  const editing = !!p.editing;
+  const rows = editing
+    ? `<div class="qlist" id="plEdit">${ids.map((id, i) => queueRow(lib.tracks.get(id), i, 'pl')).join('')}</div>`
+    : ids.map((id, i) => songRow(lib.tracks.get(id), i)).join('');
+  content.innerHTML = `
+    <div class="album-head">
+      ${artTag(playlistArt(list), 'hero-sq')}
+      <h1 class="album-title">${esc(list.name)}</h1>
+      <div class="hint">${plural(ids.length, 'song')}${ids.length ? ` · ${fmtLong(dur)}` : ''}</div>
+    </div>
+    ${ids.length && !editing ? playButtons() : ''}
+    <div class="pl-tools">
+      <button class="link-btn" data-act="pl-edit">${editing ? 'Done' : 'Edit'}</button>
+    </div>
+    ${ids.length ? `<div class="tracks">${rows}</div>` : '<p class="hint pad center">This playlist is empty. Press and hold any song, album or artist and choose <b>Add to a Playlist</b>.</p>'}
+    ${editing ? `<div class="move-box">
+      <button class="link-btn" data-act="pl-rename">Rename Playlist</button>
+      <button class="link-btn danger-text" data-act="pl-delete">Delete Playlist</button>
+    </div>` : ''}`;
+  if (editing) {
+    const box = $('#plEdit');
+    enableReorder(box, (from, to) => pl.movePlaylistTrack(list.id, list.trackIds.indexOf(ids[from]), list.trackIds.indexOf(ids[to])).then(render));
+    enableSwipeRemove(box, (i) => pl.removeFromPlaylist(list.id, list.trackIds.indexOf(ids[i])).then(render));
+  }
+}
+
+async function newPlaylist(thenAdd = null) {
+  const name = prompt('Name your new playlist:', 'New Playlist');
+  if (name === null) return null;
+  const p = await pl.createPlaylist(name);
+  if (thenAdd) {
+    await pl.addToPlaylist(p.id, thenAdd);
+    toast(`Added ${plural(thenAdd.length, 'song')} to "${p.name}".`);
+  }
+  if (page().view === 'playlists' || page().view === 'home') render();
+  return p;
+}
+
+// The "Add to a Playlist" picker.
+function pickPlaylist(ids) {
+  const lists = pl.allPlaylists().slice().sort((a, b) => b.updatedAt - a.updatedAt);
+  openSheet(`
+    <div class="sheet-title">Add ${plural(ids.length, 'song')} to…</div>
+    <div class="sheet-group">
+      <button class="sheet-item" data-pick="new">${icons.plus}<span>New Playlist…</span></button>
+      ${lists.map((p) => `<button class="sheet-item" data-pick="${p.id}">${icons.playlist}<span>${esc(p.name)}</span><small>${playlistTracks(p).length}</small></button>`).join('')}
+    </div>
+    <div class="sheet-group"><button class="sheet-item cancel" data-pick="cancel">Cancel</button></div>`, async (pick) => {
+    if (pick === 'cancel') return;
+    if (pick === 'new') { await newPlaylist(ids); return; }
+    const { added, skipped } = await pl.addToPlaylist(pick, ids);
+    const name = pl.getPlaylist(pick).name;
+    toast(added ? `Added ${plural(added, 'song')} to "${name}".${skipped ? ` ${skipped} already there.` : ''}` : `Already in "${name}".`);
+    if (page().view === 'playlist' || page().view === 'playlists') render();
+  });
 }
 
 // ---------- audiobooks ----------
@@ -513,6 +603,11 @@ async function viewSettings() {
       <p class="hint">${fmtLong(lib.totalDuration)} of music${lib.bookList.length ? ` · ${fmtLong(lib.bookDuration)} of audiobooks` : ''} · ${fmtBytes(lib.totalBytes)}</p>
       <p class="hint" id="storageLine">Checking storage…</p>
     </div>
+    ${deletedKeys.length ? `<div class="panel">
+      <h2>Deleted songs</h2>
+      <p class="hint">${plural(deletedKeys.length, 'song')} you deleted from Encore ${deletedKeys.length === 1 ? 'is' : 'are'} skipped when you sync, so ${deletedKeys.length === 1 ? 'it doesn\'t' : 'they don\'t'} come back.</p>
+      <button class="big-btn secondary" data-act="allow-deleted">Let them be imported again</button>
+    </div>` : ''}
     <div class="panel">
       <h2>Start over</h2>
       <p class="hint">Removes every song from Encore (your foobar folder isn't touched). Your listening history is kept.</p>
@@ -559,7 +654,8 @@ async function runImport(files) {
   let wakeLock = null;
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
 
-  const known = new Set([...lib.tracks.values()].map((t) => t.srcKey || sourceKey(t.fileName, t.size)));
+  // Skip songs already here, and songs you deleted from Encore (so Sync doesn't bring them back).
+  const known = new Set([...[...lib.tracks.values()].map((t) => t.srcKey || sourceKey(t.fileName, t.size)), ...deletedKeys]);
   let lastPaint = 0;
   const result = await importFiles(files, known, ({ done, total, name, added }) => {
     const now = performance.now();
@@ -594,6 +690,7 @@ async function runImport(files) {
 async function wipeLibrary() {
   if (!confirm('Delete all music from Encore? Your foobar2000 folder and its files are not affected, and your listening history is kept.')) return;
   await db.clearMusic();
+  await db.put('kv', [], 'deletedKeys');
   for (const url of thumbUrls.values()) if (url) URL.revokeObjectURL(url);
   thumbUrls.clear();
   thumbJobs.clear();
@@ -604,6 +701,8 @@ async function wipeLibrary() {
 async function reloadLibrary() {
   const all = await db.getAll('tracks');
   overrides = (await db.get('kv', 'overrides')) || { albums: {} };
+  deletedKeys = (await db.get('kv', 'deletedKeys')) || [];
+  await pl.loadPlaylists();
   lib = buildLibrary(all, overrides);
   for (const id of TABS.map((t) => t.id)) {
     stacks[id] = stacks[id].filter((p) => (p.view !== 'artist' || lib.artists.has(p.key)) && ((p.view !== 'album' && p.view !== 'book') || lib.albums.has(p.key)));
@@ -642,9 +741,8 @@ function renderPlayer() {
   if (npArtFor !== t.art) loadNowPlayingArt(t.art);
   // Highlight the playing song in any visible list.
   content.querySelectorAll('.row.song').forEach((row) => {
-    const i = +row.dataset.i;
     const list = page().list;
-    const isNow = list && list[i] === t.id;
+    const isNow = row.dataset.key ? row.dataset.key === t.id : list && list[+row.dataset.i] === t.id;
     row.classList.toggle('now', !!isNow);
   });
 }
@@ -854,6 +952,346 @@ function bindZoomGestures() {
   zoom.addEventListener('pointercancel', up);
 }
 
+// ---------- bottom sheet (menus and pickers) ----------
+
+const sheet = $('#sheet');
+const sheetBackdrop = $('#sheetBackdrop');
+let sheetHandler = null;
+
+function openSheet(html, onPick) {
+  sheet.innerHTML = html;
+  sheetHandler = onPick;
+  sheet.classList.add('open');
+  sheetBackdrop.classList.add('open');
+  hydrateArt(sheet);
+}
+function closeSheet() {
+  sheet.classList.remove('open');
+  sheetBackdrop.classList.remove('open');
+  sheetHandler = null;
+}
+sheet.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pick]');
+  if (!b) return;
+  const fn = sheetHandler;
+  closeSheet();
+  if (fn) fn(b.dataset.pick);
+});
+sheetBackdrop.addEventListener('click', closeSheet);
+
+// ---------- the press-and-hold / ••• menu ----------
+
+function openMenu(type, key, extra = {}) {
+  let head, ids, items = [];
+  const label = titleOf(page());
+  const add = (id, icon, text, fn, cls = '') => items.push({ id, icon, text, fn, cls });
+  if (type === 'song') {
+    const t = lib.tracks.get(key);
+    if (!t) return;
+    ids = [t.id];
+    head = { art: t.art, title: t.title, sub: t.artist };
+    add('next', 'playNext', 'Play Next', () => { player.playNext(ids, label); toast('Playing next.'); });
+    add('last', 'playLast', 'Play Last', () => { player.playLast(ids, label); toast('Added to the end of Up Next.'); });
+    add('pl', 'addList', 'Add to a Playlist…', () => pickPlaylist(ids));
+    if (extra.playlist) add('plrm', 'minus', 'Remove from This Playlist', async () => { await pl.removeFromPlaylist(extra.playlist, extra.plIndex); render(); });
+    const al = lib.albums.get(t.albumKey);
+    if (al) add('album', 'album', 'Go to Album', () => goTo({ view: 'album', key: al.key }));
+    const ar = lib.artists.get(t.artistKey);
+    if (ar) add('artist', ar.kind ? 'musicals' : 'artists', ar.kind ? 'Go to Show' : 'Go to Artist', () => openArtist(ar.key));
+    add('del', 'trash', 'Delete from Encore', () => deleteFromEncore(ids, `"${t.title}"`), 'danger');
+  } else if (type === 'album') {
+    const al = lib.albums.get(key);
+    if (!al) return;
+    ids = al.trackIds;
+    head = { art: al.artId, title: al.title, sub: al.show ? al.showKind : al.artistName };
+    add('next', 'playNext', 'Play Next', () => { player.playNext(ids, al.title); toast(`${al.title} will play next.`); });
+    add('last', 'playLast', 'Play Last', () => { player.playLast(ids, al.title); toast(`${al.title} added to Up Next.`); });
+    add('pl', 'addList', 'Add to a Playlist…', () => pickPlaylist(ids));
+    const ar = lib.artists.get(lib.tracks.get(al.trackIds[0]).artistKey);
+    if (ar && !(ar.kind && ar.albumKeys.length === 1)) add('artist', ar.kind ? 'musicals' : 'artists', ar.kind ? 'Go to Show' : 'Go to Artist', () => openArtist(ar.key));
+    add('del', 'trash', 'Delete Album from Encore', () => deleteFromEncore(ids, `the album "${al.title}"`), 'danger');
+  } else if (type === 'artist') {
+    const a = lib.artists.get(key);
+    if (!a) return;
+    ids = a.trackIds;
+    head = { art: a.artId, title: a.name, sub: a.kind || plural(ids.length, 'song'), round: !a.kind };
+    add('next', 'playNext', 'Play Next', () => { player.playNext(ids, a.name); toast(`${a.name} will play next.`); });
+    add('last', 'playLast', 'Play Last', () => { player.playLast(ids, a.name); toast(`${a.name} added to Up Next.`); });
+    add('pl', 'addList', 'Add to a Playlist…', () => pickPlaylist(ids));
+  } else if (type === 'playlist') {
+    const p = pl.getPlaylist(key);
+    if (!p) return;
+    ids = playlistTracks(p);
+    head = { art: playlistArt(p), title: p.name, sub: plural(ids.length, 'song') };
+    if (ids.length) {
+      add('next', 'playNext', 'Play Next', () => { player.playNext(ids, p.name); toast(`${p.name} will play next.`); });
+      add('last', 'playLast', 'Play Last', () => { player.playLast(ids, p.name); toast(`${p.name} added to Up Next.`); });
+    }
+    add('rename', 'edit', 'Rename Playlist', () => renamePlaylist(p.id));
+    add('del', 'trash', 'Delete Playlist', () => removePlaylist(p.id), 'danger');
+  } else return;
+
+  openSheet(`
+    <div class="sheet-head">${artTag(head.art, head.round ? 'sm round' : 'sm')}<div class="row-text"><div class="row-title">${esc(head.title)}</div><div class="row-sub">${esc(head.sub)}</div></div></div>
+    <div class="sheet-group">${items.map((it) => `<button class="sheet-item ${it.cls}" data-pick="${it.id}">${icons[it.icon]}<span>${it.text}</span></button>`).join('')}</div>
+    <div class="sheet-group"><button class="sheet-item cancel" data-pick="cancel">Cancel</button></div>`,
+  (pick) => { const it = items.find((x) => x.id === pick); if (it) it.fn(); });
+}
+
+function openMenuFor(el) {
+  const type = el.dataset.menu;
+  const extra = {};
+  if (type === 'song' && page().view === 'playlist' && el.closest('#content')) {
+    const list = pl.getPlaylist(page().key);
+    const i = +el.dataset.i;
+    if (list) { extra.playlist = list.id; extra.plIndex = list.trackIds.indexOf(page().list[i]); }
+  }
+  openMenu(type, el.dataset.key, extra);
+}
+
+// Open an artist page — or, for a show with one album, that album.
+function openArtist(key) {
+  const a = lib.artists.get(key);
+  if (!a) return;
+  closeNowPlaying();
+  goTo(a.kind && a.albumKeys.length === 1 ? { view: 'album', key: a.albumKeys[0] } : { view: 'artist', key: a.key });
+}
+
+async function renamePlaylist(id) {
+  const p = pl.getPlaylist(id);
+  const name = prompt('Rename playlist:', p ? p.name : '');
+  if (name === null || !name.trim()) return;
+  await pl.renamePlaylist(id, name);
+  render();
+}
+
+async function removePlaylist(id) {
+  const p = pl.getPlaylist(id);
+  if (!p || !confirm(`Delete the playlist "${p.name}"? The songs stay in your library.`)) return;
+  await pl.deletePlaylist(id);
+  if (page().view === 'playlist' && page().key === id) back(); else render();
+  toast(`Deleted "${p.name}".`);
+}
+
+// Press and hold anything with data-menu to open its menu (like the iPhone Music app).
+let hold = null;
+let swallowClick = false;
+document.addEventListener('pointerdown', (e) => {
+  const el = e.target.closest('[data-menu]');
+  if (!el || e.target.closest('.more, .handle')) return;
+  const start = { x: e.clientX, y: e.clientY };
+  el.classList.add('pressing');
+  hold = {
+    el, start,
+    timer: setTimeout(() => {
+      el.classList.remove('pressing');
+      hold = null;
+      swallowClick = true; // the finger lifting shouldn't also "tap" the row
+      setTimeout(() => { swallowClick = false; }, 700);
+      if (navigator.vibrate) navigator.vibrate(10);
+      openMenuFor(el);
+    }, 450),
+  };
+});
+const cancelHold = () => { if (hold) { clearTimeout(hold.timer); hold.el.classList.remove('pressing'); hold = null; } };
+document.addEventListener('pointermove', (e) => { if (hold && Math.hypot(e.clientX - hold.start.x, e.clientY - hold.start.y) > 10) cancelHold(); });
+document.addEventListener('pointerup', cancelHold);
+document.addEventListener('pointercancel', cancelHold);
+content.addEventListener('scroll', cancelHold, { passive: true });
+document.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-menu]')) e.preventDefault(); });
+document.addEventListener('click', (e) => {
+  if (swallowClick) { swallowClick = false; e.stopPropagation(); e.preventDefault(); }
+}, true);
+
+// ---------- drag to reorder, swipe to remove ----------
+
+// Rows with a .handle can be dragged up and down; onMove(from, to) is called on release.
+function enableReorder(listEl, onMove) {
+  listEl.addEventListener('pointerdown', (e) => {
+    const handle = e.target.closest('.handle');
+    if (!handle) return;
+    e.preventDefault();
+    const row = handle.closest('.qrow');
+    const rows = [...listEl.querySelectorAll('.qrow')];
+    const from = rows.indexOf(row);
+    const h = row.offsetHeight;
+    const startY = e.clientY;
+    let to = from;
+    try { handle.setPointerCapture(e.pointerId); } catch { /* keep going without capture */ }
+    row.classList.add('dragging');
+    const move = (ev) => {
+      const dy = ev.clientY - startY;
+      row.style.transform = `translateY(${dy}px)`;
+      to = Math.max(0, Math.min(rows.length - 1, from + Math.round(dy / h)));
+      rows.forEach((r, i) => {
+        if (r === row) return;
+        let shift = 0;
+        if (from < to && i > from && i <= to) shift = -h;
+        if (from > to && i < from && i >= to) shift = h;
+        r.style.transform = shift ? `translateY(${shift}px)` : '';
+      });
+    };
+    const up = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
+      rows.forEach((r) => { r.style.transform = ''; });
+      row.classList.remove('dragging');
+      if (to !== from) onMove(from, to);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
+  });
+}
+
+// Swipe a row left to remove it; onRemove(index) is called.
+function enableSwipeRemove(listEl, onRemove) {
+  let s = null;
+  listEl.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.handle, button')) return;
+    const row = e.target.closest('.qrow');
+    if (!row) return;
+    s = { row, x: e.clientX, y: e.clientY, dx: 0, mode: null, id: e.pointerId };
+  });
+  listEl.addEventListener('pointermove', (e) => {
+    if (!s || e.pointerId !== s.id) return;
+    const dx = e.clientX - s.x, dy = e.clientY - s.y;
+    if (!s.mode) {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+        s.mode = 'swipe';
+        try { s.row.setPointerCapture(e.pointerId); } catch { /* keep going without capture */ }
+        s.row.classList.add('swiping');
+      }
+      else if (Math.abs(dy) > 10) { s = null; return; }
+    }
+    if (s.mode === 'swipe') { s.dx = Math.min(0, dx); s.row.querySelector('.qrow-inner').style.transform = `translateX(${s.dx}px)`; }
+  });
+  const end = () => {
+    if (!s) return;
+    const { row, dx, mode } = s;
+    s = null;
+    if (mode !== 'swipe') return;
+    swallowClick = true;
+    setTimeout(() => { swallowClick = false; }, 300);
+    const inner = row.querySelector('.qrow-inner');
+    row.classList.remove('swiping');
+    if (dx < -90) {
+      inner.style.transform = 'translateX(-110%)';
+      const i = [...listEl.querySelectorAll('.qrow')].indexOf(row);
+      setTimeout(() => onRemove(i), 180);
+    } else inner.style.transform = '';
+  };
+  listEl.addEventListener('pointerup', end);
+  listEl.addEventListener('pointercancel', end);
+}
+
+// A row in Up Next or an editable playlist: tap to play, drag the ≡ handle, swipe left to remove.
+function queueRow(t, i, section) {
+  return `<div class="qrow" data-act="q-jump" data-sec="${section}" data-i="${i}">
+    <div class="qrow-bg">Remove</div>
+    <div class="qrow-inner">
+      ${artTag(t.art, 'sm')}
+      <div class="row-text"><div class="row-title">${esc(t.title)}</div><div class="row-sub">${esc(t.artist)}</div></div>
+      <span class="handle" aria-label="Drag to reorder">${icons.handle}</span>
+    </div>
+  </div>`;
+}
+
+// ---------- Up Next ----------
+
+const upnext = $('#upnext');
+const UPNEXT_MAX = 150; // long shuffles show the first 150; the rest still play
+
+function openUpNext() { upnext.classList.add('open'); renderUpNext(); }
+function closeUpNext() { upnext.classList.remove('open'); }
+
+function renderUpNext() {
+  if (!upnext.classList.contains('open')) return;
+  const t = player.current;
+  const next = player.upNext;
+  const cont = player.continuing;
+  const shown = cont.slice(0, UPNEXT_MAX);
+  const scroll = $('#unBody') ? $('#unBody').scrollTop : 0;
+  upnext.innerHTML = `
+    <div class="un-top">
+      <button class="icon-btn" data-un="close" aria-label="Close Up Next">${icons.down}</button>
+      <h2>Up Next</h2>
+      <span class="un-spacer"></span>
+    </div>
+    <div class="un-body" id="unBody">
+      ${t ? `<div class="un-now">${artTag(t.art, 'sm')}<div class="row-text"><div class="row-title">${esc(t.title)}</div><div class="row-sub">${esc(t.artist)}</div></div><span class="eq"><i></i><i></i><i></i></span></div>` : ''}
+      <div class="un-section"><h3>Playing Next</h3>${next.length ? '<button class="link-btn" data-un="clear">Clear</button>' : ''}</div>
+      ${next.length
+        ? `<div class="qlist" id="unNext">${next.map((id, i) => queueRow(lib.tracks.get(id), i, 'next')).join('')}</div>`
+        : '<p class="hint pad">Press and hold any song, album or artist and choose <b>Play Next</b> or <b>Play Last</b>.</p>'}
+      <div class="un-section"><h3>Continue Playing${player.context ? ` from <span class="accent-text">${esc(player.context)}</span>` : ''}</h3></div>
+      ${cont.length
+        ? `<div class="qlist" id="unCont">${shown.map((id, i) => queueRow(lib.tracks.get(id), i, 'cont')).join('')}</div>
+           ${cont.length > UPNEXT_MAX ? `<p class="hint pad">…and ${(cont.length - UPNEXT_MAX).toLocaleString()} more</p>` : ''}`
+        : `<p class="hint pad">${player.repeat === 'all' ? 'Repeat is on, so it starts over from the top.' : 'Nothing after this.'}</p>`}
+    </div>`;
+  hydrateArtIn(upnext);
+  $('#unBody').scrollTop = scroll;
+  const nextEl = $('#unNext');
+  if (nextEl) {
+    enableReorder(nextEl, (a, b) => player.moveUpNext(a, b));
+    enableSwipeRemove(nextEl, (i) => player.removeUpNext(i));
+  }
+  const contEl = $('#unCont');
+  if (contEl) {
+    enableReorder(contEl, (a, b) => player.moveContinuing(a, b));
+    enableSwipeRemove(contEl, (i) => player.removeContinuing(i));
+  }
+}
+
+upnext.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-un]');
+  if (b) {
+    if (b.dataset.un === 'close') closeUpNext();
+    if (b.dataset.un === 'clear') player.clearUpNext();
+    return;
+  }
+  const row = e.target.closest('.qrow');
+  if (!row) return;
+  if (row.dataset.sec === 'next') player.jumpUpNext(+row.dataset.i);
+  else player.jumpContinuing(+row.dataset.i);
+});
+
+// Thumbnails inside overlays (not the scrolling page) load right away.
+function hydrateArtIn(root) {
+  root.querySelectorAll('img[data-art].loading').forEach((img) => {
+    loadThumb(img.dataset.art).then((url) => { if (url) { img.src = url; img.classList.remove('loading'); } });
+  });
+}
+
+// ---------- deleting from Encore ----------
+
+let deletedKeys = [];
+
+async function deleteFromEncore(ids, what) {
+  const tracks = ids.map((id) => lib.tracks.get(id)).filter(Boolean);
+  if (!tracks.length) return;
+  const bytes = tracks.reduce((s, t) => s + (t.size || 0), 0);
+  const msg = `Delete ${what}${tracks.length > 1 ? ` (${plural(tracks.length, 'song')})` : ''} from Encore? This frees ${fmtBytes(bytes)}.\n\n`
+    + 'The original file in your foobar folder isn\'t touched, and Sync won\'t bring it back.';
+  if (!confirm(msg)) return;
+  await db.deleteTracks(tracks.map((t) => t.id));
+  deletedKeys = [...new Set([...deletedKeys, ...tracks.map((t) => t.srcKey || sourceKey(t.fileName, t.size))])];
+  await db.put('kv', deletedKeys, 'deletedKeys');
+  await reloadLibrary();
+  const valid = new Set(lib.tracks.keys());
+  await pl.dropMissingTracks(valid);
+  player.forget(valid);
+  // Remove album art nothing uses anymore.
+  const used = new Set([...lib.tracks.values()].map((t) => t.artId).filter(Boolean));
+  const unused = (await db.keys('art')).filter((k) => !used.has(k));
+  await db.deleteKeys('art', unused);
+  for (const k of unused) { const u = thumbUrls.get(k); if (u) URL.revokeObjectURL(u); thumbUrls.delete(k); thumbJobs.delete(k); }
+  render();
+  toast(`Deleted ${what}.`);
+}
+
 // ---------- taps ----------
 
 document.addEventListener('pointerdown', () => player.unlock(), { capture: true, once: true });
@@ -863,18 +1301,20 @@ document.addEventListener('click', (e) => {
   if (!el) return;
   const act = el.dataset.act;
   const list = page().list || [];
+  const label = titleOf(page()); // shown as "Continue Playing from …" in Up Next
   switch (act) {
     case 'back': back(); break;
     case 'settings': if (page().view !== 'settings') push({ view: 'settings' }); break;
-    case 'artist': {
-      const a = lib.artists.get(el.dataset.key);
-      if (!a) break;
-      closeNowPlaying();
-      // A show with just one album opens straight to its songs.
-      goTo(a.kind && a.albumKeys.length === 1 ? { view: 'album', key: a.albumKeys[0] } : { view: 'artist', key: a.key });
-      break;
-    }
+    case 'artist': openArtist(el.dataset.key); break;
     case 'album': goTo({ view: 'album', key: el.dataset.key }); break;
+    case 'menu': { const row = el.closest('[data-menu]'); if (row) openMenuFor(row); break; }
+    case 'playlist': goTo({ view: 'playlist', key: el.dataset.key }); break;
+    case 'new-playlist': newPlaylist(); break;
+    case 'pl-edit': page().editing = !page().editing; render(); break;
+    case 'pl-rename': renamePlaylist(page().key); break;
+    case 'pl-delete': removePlaylist(page().key); break;
+    case 'q-jump': if (el.closest('#content')) player.playList(list, +el.dataset.i, { label }); break; // editable playlist rows
+    case 'allow-deleted': deletedKeys = []; db.put('kv', [], 'deletedKeys').then(render); break;
     case 'open': push({ view: el.dataset.view }); break;
     case 'book': goTo({ view: 'book', key: el.dataset.key }); break;
     case 'book-resume': resumeBook(page().key); break;
@@ -882,9 +1322,9 @@ document.addEventListener('click', (e) => {
     case 'move-book': setAlbumKind(el.dataset.key, 'book'); break;
     case 'move-music': setAlbumKind(el.dataset.key, 'music'); break;
     case 'move-artist-books': moveArtistToBooks(el.dataset.key); break;
-    case 'play': player.playList(list, +el.dataset.i); break;
-    case 'play-all': player.playList(list, 0); break;
-    case 'shuffle-all': player.playList(list, -1, { shuffle: true }); break;
+    case 'play': if (el.closest('#content')) player.playList(list, +el.dataset.i, { label }); break;
+    case 'play-all': player.playList(list, 0, { label }); break;
+    case 'shuffle-all': player.playList(list, -1, { shuffle: true, label }); break;
     case 'zoom-art': openZoom(el.dataset.art); break;
     case 'wipe': wipeLibrary(); break;
   }
@@ -914,6 +1354,8 @@ $('#npRepeat').addEventListener('click', () => player.cycleRepeat());
 $('#npBack').addEventListener('click', () => player.skip(-15));
 $('#npFwd').addEventListener('click', () => player.skip(15));
 $('#npArt').addEventListener('click', () => openZoom(player.current?.art));
+$('#npQueue').addEventListener('click', openUpNext);
+$('#npMore').addEventListener('click', () => { const t = player.current; if (t && !t.isBook) openMenu('song', t.id); });
 $('#npAlbum').addEventListener('click', (e) => { const k = e.currentTarget.dataset.key; if (k) { closeNowPlaying(); goTo({ view: 'album', key: k }); } });
 $('#zoomClose').addEventListener('click', closeZoom);
 
@@ -928,7 +1370,8 @@ seek.addEventListener('input', () => {
 });
 seek.addEventListener('change', () => { player.seek(+seek.value); scrubbing = false; renderTime(); });
 
-player.addEventListener('change', renderPlayer);
+player.addEventListener('change', () => { renderPlayer(); renderUpNext(); });
+player.addEventListener('queue', renderUpNext);
 player.addEventListener('state', () => { renderPlayState(); renderModes(); });
 player.addEventListener('time', renderTime);
 player.addEventListener('error', () => toast(`Couldn't play "${player.current?.title || 'this song'}". Skipping it.`, () => player.next()));
@@ -974,6 +1417,8 @@ async function start() {
   $('#npPrev').innerHTML = icons.prev;
   $('#npNext').innerHTML = icons.next;
   $('#npShuffle').innerHTML = icons.shuffle;
+  $('#npQueue').innerHTML = icons.queue;
+  $('#npMore').innerHTML = icons.more;
   $('#npBack').innerHTML = icons.back15;
   $('#npFwd').innerHTML = icons.fwd15;
   $('#zoomClose').innerHTML = icons.close;
