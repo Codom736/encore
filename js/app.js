@@ -6,7 +6,7 @@ import { importFiles, sourceKey } from './importer.js';
 import { Player, getBookSpots, setBookSpot } from './player.js';
 import { icons } from './icons.js';
 
-const APP_VERSION = '1.1.1';
+const APP_VERSION = '1.1.2';
 
 // ---------- state ----------
 
@@ -369,6 +369,24 @@ async function setAlbumKind(key, kind) {
   toast(kind === 'book' ? `Moved "${al.title}" to Audiobooks.` : `Moved "${al.title}" to Music.`);
 }
 
+// Moves every album by this artist to Audiobooks in one tap (for books split into many albums).
+async function moveArtistToBooks(artistKey) {
+  const a = lib.artists.get(artistKey);
+  if (!a) return;
+  if (!confirm(`Move everything by ${a.name} (${plural(a.albumKeys.length, 'album')}) to Audiobooks?`)) return;
+  overrides.albums ||= {};
+  for (const k of a.albumKeys) {
+    const al = lib.albums.get(k);
+    if (al && al.autoBook) delete overrides.albums[k]; else overrides.albums[k] = 'book';
+  }
+  await db.put('kv', overrides, 'overrides');
+  await reloadLibrary();
+  const stack = stacks[tab];
+  stack[stack.length - 1] = { view: 'books' };
+  render();
+  toast(`Moved ${a.name} to Audiobooks.`);
+}
+
 function viewArtists(p) {
   content.innerHTML = largeTitle('Artists', `<span class="count">${lib.artistList.length.toLocaleString()}</span>`) + '<div class="vlist" id="vl"></div>';
   p.list = null;
@@ -436,7 +454,8 @@ function viewArtist(p) {
     <div class="grid">${albums.map((al) => {
       const mine = al.trackIds.filter((id) => lib.tracks.get(id).artistKey === a.key).length;
       return albumCard(al, [al.year, mine < al.trackIds.length ? plural(mine, 'song') : ''].filter(Boolean).join(' · ') || al.artistName);
-    }).join('')}</div>`;
+    }).join('')}</div>
+    ${a.kind ? '' : `<div class="move-box"><button class="link-btn" data-act="move-artist-books" data-key="${esc(a.key)}">Is this an author? Move all to Audiobooks</button></div>`}`;
 }
 
 function viewAlbum(p) {
@@ -862,6 +881,7 @@ document.addEventListener('click', (e) => {
     case 'book-reset': setBookSpot(page().key, null); render(); break;
     case 'move-book': setAlbumKind(el.dataset.key, 'book'); break;
     case 'move-music': setAlbumKind(el.dataset.key, 'music'); break;
+    case 'move-artist-books': moveArtistToBooks(el.dataset.key); break;
     case 'play': player.playList(list, +el.dataset.i); break;
     case 'play-all': player.playList(list, 0); break;
     case 'shuffle-all': player.playList(list, -1, { shuffle: true }); break;

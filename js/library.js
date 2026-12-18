@@ -180,14 +180,16 @@ export function buildLibrary(trackList, overrides = {}) {
   };
 }
 
-// Audiobook clues: a Speech/Audiobook genre, .m4b files, or an album that is mostly
-// 20-minute-plus tracks and runs 90+ minutes (long enough to rule out prog-rock epics).
-const BOOK_GENRE = /(audio ?books?|h[oö]rbuch|speech|spoken ?word|narrat)/i;
+// Audiobook clues: a Speech/Audiobook genre, .m4b files, an album that is mostly 20-minute-plus
+// tracks and runs 90+ minutes, or one that runs 3+ hours with tracks averaging 10+ minutes.
+// (Long enough to rule out prog-rock epics and cast albums.)
+const BOOK_GENRE = /(audio ?books?|h[oö]rbuch|speech|spoken ?word|narrat|literature|philosophy)/i;
 function looksLikeBook(tracks) {
   if (tracks.some((t) => BOOK_GENRE.test(t.genre || '') || /\.m4b$/i.test(t.fileName || ''))) return true;
   const total = tracks.reduce((s, t) => s + (t.duration || 0), 0);
   const long = tracks.filter((t) => (t.duration || 0) >= 1200).length;
-  return total >= 5400 && long >= tracks.length / 2;
+  if (total >= 5400 && long >= tracks.length / 2) return true;
+  return total >= 10800 && total / tracks.length >= 600;
 }
 
 // Search matches the full original artist text, so "Bowie" still finds "Queen/David Bowie".
