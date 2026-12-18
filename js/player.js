@@ -196,8 +196,9 @@ export class Player extends EventTarget {
       if (this.repeat === 'one') { a.currentTime = 0; a.play().catch(() => {}); return; }
       this.next(true);
     });
-    a.addEventListener('play', () => this.emit('state'));
-    a.addEventListener('pause', () => { this.save(); this.flushListen(); this.emit('state'); });
+    const setState = (s) => { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = s; };
+    a.addEventListener('play', () => { setState('playing'); this.emit('state'); });
+    a.addEventListener('pause', () => { setState('paused'); this.save(); this.flushListen(); this.emit('state'); });
     a.addEventListener('loadedmetadata', () => this.fixDuration());
     let lastSave = 0;
     a.addEventListener('timeupdate', () => {
@@ -258,17 +259,25 @@ export class Player extends EventTarget {
 
   // ---------- lock screen, Control Center, car and headphone buttons ----------
 
+  // iOS shows "skip 10 seconds" buttons on the lock screen unless it's clearly told this is a
+  // playlist. So: switch the 10-second skips off explicitly, register previous/next track, and
+  // re-apply all of it each time a song starts playing (iOS reads them when playback begins).
   bindMediaSession() {
     if (!('mediaSession' in navigator)) return;
+    this.applyMediaHandlers();
+    this.audio.addEventListener('playing', () => this.applyMediaHandlers());
+  }
+
+  applyMediaHandlers() {
     const ms = navigator.mediaSession;
     const set = (action, fn) => { try { ms.setActionHandler(action, fn); } catch { /* unsupported action */ } };
+    set('seekforward', null);
+    set('seekbackward', null);
     set('play', () => this.play());
     set('pause', () => this.pause());
     set('previoustrack', () => this.prev());
     set('nexttrack', () => this.next());
     set('seekto', (e) => { this.seek(e.seekTime); this.updatePosition(); });
-    // Deliberately no seekforward/seekbackward: on iOS those replace the
-    // previous/next track buttons with 10-second skip buttons.
   }
 
   async updateMediaSession() {

@@ -6,7 +6,7 @@ import { importFiles, sourceKey } from './importer.js';
 import { Player } from './player.js';
 import { icons } from './icons.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 
 // ---------- state ----------
 

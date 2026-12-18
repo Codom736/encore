@@ -4,7 +4,7 @@
 //   • "Queen/David Bowie", "Queen feat. David Bowie", "Queen (ft. Michael Jackson)" all count as Queen.
 //   • If a song has an Album Artist tag, that decides where it's filed.
 //   • "&" and "," are never split, so "Simon & Garfunkel" and "Earth, Wind & Fire" stay whole.
-//   • Short names around a slash like "AC/DC" are left alone.
+//   • Short all-caps names around a slash like "AC/DC" are left alone.
 //   • Albums that look like a musical or soundtrack become one entry named after the show
 //     ("Hamilton") instead of one entry per singer.
 
@@ -19,7 +19,8 @@ const SPLIT = /\s*(?:\/|;|\|)\s*|\s+(?:feat\.?|ft\.?|featuring)\s+|\s*[([]\s*(?:
 export function primaryArtist(raw) {
   if (!raw) return '';
   const kept = [];
-  const s = raw.trim().replace(/\b([A-Za-z0-9]{1,3})\/([A-Za-z0-9]{1,3})\b/g, (m) => { kept.push(m); return `\u0001${kept.length - 1}\u0001`; });
+  // Keep short all-caps slash names like "AC/DC" whole. Mixed case ("OK Go/Ben Harper") still splits.
+  const s = raw.trim().replace(/(^|\s)([A-Z0-9]{1,3})\/([A-Z0-9]{1,3})(?=$|[\s/;])/g, (m, lead) => { kept.push(m.slice(lead.length)); return `${lead}\u0001${kept.length - 1}\u0001`; });
   const first = s.split(SPLIT)[0].replace(/\u0001(\d+)\u0001/g, (_, i) => kept[+i]).trim();
   return first || raw.trim();
 }
