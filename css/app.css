@@ -321,14 +321,8 @@ img { -webkit-user-drag: none; }
 #toast { position: fixed; left: 50%; bottom: calc(150px + var(--bottom-safe)); transform: translate(-50%, 20px); z-index: 60; max-width: 86vw; padding: 10px 16px; border-radius: 12px; background: rgba(50,50,50,.95); font-size: 15px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 
-/* iOS 18 home-screen bug: the app is sized 1 clock-area too short, leaving a dead strip at the
-   bottom. app.js measures that and sets --vfix; everything anchored to the bottom moves down by it. */
-:root { --vfix: 0px; }
-body { height: auto; bottom: calc(0px - var(--vfix)); }
-#np, #upnext, #zoom, #importOverlay, #sheetBackdrop { bottom: calc(0px - var(--vfix)); }
-#sheet { bottom: calc(8px + var(--bottom-safe) - var(--vfix)); }
-#toast { bottom: calc(150px + var(--bottom-safe) - var(--vfix)); }
-.scrubber { bottom: calc(140px + var(--bottom-safe) - var(--vfix)); }
+/* iOS 18 short-window bug: the app ends above the home bar, so don't leave room for it. */
+.ios-short { --bottom-safe: 0px; }
 
 /* wider screens (iPad, or testing on a computer) */
 @media (min-width: 700px) {

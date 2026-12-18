@@ -7,7 +7,7 @@ import { Player, getBookSpots, setBookSpot } from './player.js';
 import { icons } from './icons.js';
 import * as pl from './playlists.js';
 
-const APP_VERSION = '1.2.2';
+const APP_VERSION = '1.2.3';
 
 // ---------- state ----------
 
@@ -641,17 +641,15 @@ function safeAreas() {
   return r;
 }
 
-// iOS 18 bug in home-screen web apps: the app is drawn from the very top of the screen (under the
-// clock) but sized as if the clock area weren't there, leaving a dead strip at the bottom exactly as
-// tall as the clock area. When that's what's happening, stretch the app down by the missing amount.
-let viewportFix = 0;
-function fixViewport() {
+// iOS 18 bug (translucent status bar): the app's window is drawn from the top of the screen but is
+// one status bar too short, so it ends above the home bar. Then the space normally kept clear for
+// the home bar is wasted, so drop it.
+function checkShortWindow() {
   const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
   const fullHeight = innerWidth < innerHeight ? screen.height : screen.width;
-  const missing = Math.round(fullHeight - innerHeight);
   const { top } = safeAreas();
-  viewportFix = standalone && missing > 0 && Math.abs(missing - top) <= 3 ? missing : 0;
-  document.documentElement.style.setProperty('--vfix', viewportFix + 'px');
+  const short = standalone && top > 0 && Math.abs(fullHeight - innerHeight - top) <= 3;
+  document.documentElement.classList.toggle('ios-short', short);
 }
 
 // Measurements for fixing how the app fits the iPhone screen.
@@ -666,7 +664,8 @@ function screenReport() {
     `screen ${screen.width}×${screen.height} · window ${innerWidth}×${innerHeight}`,
     `visual ${Math.round(visualViewport ? visualViewport.height : 0)} · html ${document.documentElement.clientHeight}`,
     `safe top ${safeTop} · safe bottom ${safeBottom}`,
-    `app ${Math.round(app.top)}→${Math.round(app.bottom)} · tabs end ${Math.round(tabs.bottom)} · fix ${viewportFix}`,
+    `app ${Math.round(app.top)}→${Math.round(app.bottom)} · tabs end ${Math.round(tabs.bottom)}`,
+    `status bar: ${document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content} · short window: ${document.documentElement.classList.contains('ios-short') ? 'yes' : 'no'}`,
   ].join('\n');
 }
 
@@ -1466,9 +1465,8 @@ async function start() {
   $('#npBack').innerHTML = icons.back15;
   $('#npFwd').innerHTML = icons.fwd15;
   $('#zoomClose').innerHTML = icons.close;
-  fixViewport();
-  window.addEventListener('resize', fixViewport);
-  window.addEventListener('orientationchange', () => setTimeout(fixViewport, 300));
+  checkShortWindow();
+  window.addEventListener('resize', checkShortWindow);
   bindSheetDrag();
   bindZoomGestures();
   try {
