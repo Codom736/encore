@@ -6,7 +6,7 @@ import { importFiles, sourceKey } from './importer.js';
 import { Player, getBookSpots, setBookSpot } from './player.js';
 import { icons } from './icons.js';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 
 // ---------- state ----------
 
@@ -433,13 +433,10 @@ function viewArtist(p) {
     </div>
     ${playButtons()}
     <h2 class="section">Albums</h2>
-    <div class="hscroll">${albums.map((al) => {
+    <div class="grid">${albums.map((al) => {
       const mine = al.trackIds.filter((id) => lib.tracks.get(id).artistKey === a.key).length;
       return albumCard(al, [al.year, mine < al.trackIds.length ? plural(mine, 'song') : ''].filter(Boolean).join(' · ') || al.artistName);
-    }).join('')}</div>
-    <h2 class="section">Songs</h2>
-    <div class="vlist" id="vl"></div>`;
-  virtualList($('#vl'), a.trackIds, (id, i) => { const t = lib.tracks.get(id); return songRow(t, i, { sub: t.album }); });
+    }).join('')}</div>`;
 }
 
 function viewAlbum(p) {
