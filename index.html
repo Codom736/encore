@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Encore</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Encore">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="app">
+    <header id="topbar"></header>
+    <main id="content"></main>
+    <footer id="bottom">
+      <div id="mini" class="hidden" role="button" aria-label="Open Now Playing">
+        <div id="miniArt"></div>
+        <div class="mini-text"><div id="miniTitle"></div><div id="miniSub"></div></div>
+        <button id="miniPlay" class="icon-btn" aria-label="Play or pause"></button>
+        <button id="miniNext" class="icon-btn" aria-label="Next song"></button>
+        <div class="mini-progress"><div id="miniProgress"></div></div>
+      </div>
+      <nav id="tabs"></nav>
+    </footer>
+  </div>
+
+  <section id="np" aria-label="Now Playing">
+    <div id="npBg"></div>
+    <div class="np-inner">
+      <button id="npClose" class="icon-btn np-close" aria-label="Close Now Playing"></button>
+      <div class="np-art-box" id="npArt"></div>
+      <div class="np-meta">
+        <div id="npTitle"></div>
+        <button id="npArtist" data-act="artist"></button>
+        <button id="npAlbum"></button>
+      </div>
+      <div class="np-seek">
+        <input id="npSeek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Song position">
+        <div class="np-times"><span id="npPos">0:00</span><span id="npRemain">-0:00</span></div>
+      </div>
+      <div class="np-controls">
+        <button id="npShuffle" class="icon-btn mode" aria-label="Shuffle"></button>
+        <button id="npPrev" class="icon-btn big" aria-label="Previous song"></button>
+        <button id="npPlay" class="icon-btn huge" aria-label="Play"></button>
+        <button id="npNext" class="icon-btn big" aria-label="Next song"></button>
+        <button id="npRepeat" class="icon-btn mode" aria-label="Repeat"></button>
+      </div>
+    </div>
+  </section>
+
+  <div id="zoom" aria-label="Album art">
+    <img id="zoomImg" alt="Album art" draggable="false">
+    <button id="zoomClose" class="icon-btn" aria-label="Close"></button>
+  </div>
+
+  <div id="importOverlay"></div>
+  <div id="updateBar"></div>
+  <div id="toast" role="status"></div>
+  <audio id="audio" preload="auto"></audio>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

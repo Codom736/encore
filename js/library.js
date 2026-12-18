@@ -1,0 +1,185 @@
+// library.js — turns the flat list of songs into Artists, Albums and Musicals.
+//
+// The rules that clean up the Artists page:
+//   • "Queen/David Bowie", "Queen feat. David Bowie", "Queen (ft. Michael Jackson)" all count as Queen.
+//   • If a song has an Album Artist tag, that decides where it's filed.
+//   • "&" and "," are never split, so "Simon & Garfunkel" and "Earth, Wind & Fire" stay whole.
+//   • Short names around a slash like "AC/DC" are left alone.
+//   • Albums that look like a musical or soundtrack become one entry named after the show
+//     ("Hamilton") instead of one entry per singer.
+
+export const norm = (s) => (s || '')
+  .normalize('NFKD').replace(/[̀-ͯ]/g, '')
+  .toLowerCase().replace(/[‘’`]/g, "'").replace(/\s+/g, ' ').trim();
+
+export const isVarious = (s) => /^(various( artists)?|va|v\.a\.|multiple artists|verschiedene interpreten)$/i.test((s || '').trim());
+
+const SPLIT = /\s*(?:\/|;|\|)\s*|\s+(?:feat\.?|ft\.?|featuring)\s+|\s*[([]\s*(?:feat\.?|ft\.?|featuring)\s[\s\S]*$/i;
+
+export function primaryArtist(raw) {
+  if (!raw) return '';
+  const kept = [];
+  const s = raw.trim().replace(/\b([A-Za-z0-9]{1,3})\/([A-Za-z0-9]{1,3})\b/g, (m) => { kept.push(m); return `\u0001${kept.length - 1}\u0001`; });
+  const first = s.split(SPLIT)[0].replace(/\u0001(\d+)\u0001/g, (_, i) => kept[+i]).trim();
+  return first || raw.trim();
+}
+
+const SHOW_TEXT = /(original (broadway|london|west end|off[- ]broadway|cast|motion picture|movie|film|television|tv|studio|concept|australian|national)|cast recording|cast album|\bmusical\b|\bsoundtrack\b|\bost\b|\bbroadway\b)/i;
+const SHOW_GENRE = /(soundtrack|musical|show ?tunes|broadway|theat(er|re)|cast recording|stage|film score|movie)/i;
+// Cast albums are "Musical" even when tagged with a Soundtrack genre; everything else is "Soundtrack".
+const STAGE = /(\bcast\b|broadway|west end|\bmusical\b|show ?tunes|\bstage\b|theat(er|re))/i;
+
+// "Hamilton (Original Broadway Cast Recording)" → "Hamilton"
+export function showName(album) {
+  let s = album || '';
+  s = s.replace(/\s*[([][^)\]]*(cast|soundtrack|recording|motion picture|musical|score|edition|deluxe|version|remaster|music from|songs from)[^)\]]*[)\]]/gi, '');
+  s = s.replace(/\s*[-:–—]\s*(the )?(original|music from|songs from|soundtrack|ost|deluxe)\b.*$/i, '');
+  s = s.replace(/\s+(original )?(motion picture )?(soundtrack|ost|the musical|cast recording)$/i, '');
+  return s.trim() || (album || '').trim();
+}
+
+// Sort ignoring a leading "The", with numbers and symbols at the end under "#".
+export function sortKey(name) {
+  return norm(name).replace(/^the /, '').replace(/^[^a-z0-9]+/, '');
+}
+export function sortLetter(name) {
+  const c = sortKey(name).charAt(0).toUpperCase();
+  return c >= 'A' && c <= 'Z' ? c : '#';
+}
+const compareNames = (a, b) => {
+  const la = sortLetter(a), lb = sortLetter(b);
+  if (la !== lb) return la === '#' ? 1 : lb === '#' ? -1 : la < lb ? -1 : 1;
+  return sortKey(a).localeCompare(sortKey(b));
+};
+
+function mostCommon(values) {
+  const counts = new Map();
+  let best = '', bestN = 0;
+  for (const v of values) {
+    if (!v) continue;
+    const n = (counts.get(v) || 0) + 1;
+    counts.set(v, n);
+    if (n > bestN) { best = v; bestN = n; }
+  }
+  return best;
+}
+
+export function buildLibrary(trackList) {
+  const tracks = new Map();
+  for (const t of trackList) {
+    t.primary = primaryArtist(t.artist) || primaryArtist(t.albumArtist) || 'Unknown Artist';
+    t.owner = t.albumArtist && !isVarious(t.albumArtist) ? primaryArtist(t.albumArtist) : '';
+    tracks.set(t.id, t);
+  }
+
+  // 1. Group songs into albums by album title, then split same-titled albums by owner
+  //    (so Queen's "Greatest Hits" and ABBA's "Greatest Hits" stay apart).
+  const byTitle = new Map();
+  for (const t of trackList) {
+    const k = norm(t.album) || '\u0000' + norm(t.primary);
+    if (!byTitle.has(k)) byTitle.set(k, []);
+    byTitle.get(k).push(t);
+  }
+
+  const albums = new Map();
+  for (const [titleKey, list] of byTitle) {
+    const hasTitle = !titleKey.startsWith('\u0000');
+    const isShow = hasTitle && list.some((t) => SHOW_TEXT.test(t.album) || SHOW_TEXT.test(t.albumArtist || '') || SHOW_GENRE.test(t.genre || ''));
+    let groups;
+    if (isShow) groups = [list];
+    else {
+      const sub = new Map();
+      for (const t of list) {
+        const o = norm(t.owner || (isVarious(t.albumArtist) ? 'various artists' : t.primary));
+        if (!sub.has(o)) sub.set(o, []);
+        sub.get(o).push(t);
+      }
+      groups = [...sub.entries()].map(([o, g]) => Object.assign(g, { ownerKey: o }));
+    }
+
+    for (const g of groups) {
+      g.sort((a, b) => (a.discNo || 1) - (b.discNo || 1) || (a.trackNo || 999) - (b.trackNo || 999) || norm(a.title).localeCompare(norm(b.title)));
+      const key = 'al:' + titleKey + '|' + (isShow ? 'show' : g.ownerKey);
+      const artistName = mostCommon(g.map((t) => t.owner))
+        || (g.some((t) => isVarious(t.albumArtist)) || isShow ? 'Various Artists' : mostCommon(g.map((t) => t.primary)));
+      const album = {
+        key,
+        title: hasTitle ? g[0].album : 'Unknown Album',
+        artistName,
+        year: mostCommon(g.map((t) => t.year)),
+        genre: mostCommon(g.map((t) => t.genre)),
+        artId: (g.find((t) => t.artId) || {}).artId || null,
+        trackIds: g.map((t) => t.id),
+        duration: g.reduce((s, t) => s + (t.duration || 0), 0),
+        discs: new Set(g.map((t) => t.discNo || 1)).size,
+        show: isShow ? showName(g[0].album) : null,
+        showKind: isShow ? (g.some((t) => STAGE.test(`${t.album} ${t.albumArtist || ''} ${t.genre || ''}`)) ? 'Musical' : 'Soundtrack') : null,
+      };
+      albums.set(key, album);
+      for (const t of g) {
+        t.albumKey = key;
+        t.art = t.artId || album.artId; // songs without their own art borrow the album's
+      }
+    }
+  }
+
+  // 2. Artists page entries: real artists plus one entry per show.
+  const artists = new Map();
+  for (const t of trackList) {
+    const al = albums.get(t.albumKey);
+    let key, name, kind = null;
+    if (al.show) { key = 'show:' + norm(al.show); name = al.show; kind = al.showKind; }
+    else { name = t.owner || t.primary; key = 'ar:' + norm(name); }
+    t.artistKey = key;
+    if (!artists.has(key)) artists.set(key, { key, names: [], trackIds: [], albumKeys: new Set(), kind });
+    const a = artists.get(key);
+    a.names.push(name);
+    a.trackIds.push(t.id);
+    a.albumKeys.add(t.albumKey);
+  }
+  for (const a of artists.values()) {
+    a.name = mostCommon(a.names);
+    delete a.names;
+    a.albumKeys = [...a.albumKeys].sort((x, y) => {
+      const A = albums.get(x), B = albums.get(y);
+      return (A.year || '9999').localeCompare(B.year || '9999') || compareNames(A.title, B.title);
+    });
+    const albumOrder = new Map(a.albumKeys.map((k, i) => [k, i]));
+    a.trackIds.sort((x, y) => {
+      const A = tracks.get(x), B = tracks.get(y);
+      return albumOrder.get(A.albumKey) - albumOrder.get(B.albumKey)
+        || albums.get(A.albumKey).trackIds.indexOf(x) - albums.get(B.albumKey).trackIds.indexOf(y);
+    });
+    const withArt = a.albumKeys.map((k) => albums.get(k)).filter((al) => al.artId).sort((x, y) => y.trackIds.length - x.trackIds.length)[0];
+    a.artId = withArt ? withArt.artId : null;
+    a.duration = a.trackIds.reduce((s, id) => s + (tracks.get(id).duration || 0), 0);
+  }
+
+  const artistList = [...artists.values()].sort((a, b) => compareNames(a.name, b.name));
+  const albumList = [...albums.values()].sort((a, b) => compareNames(a.title, b.title));
+  const songList = [...trackList].sort((a, b) => compareNames(a.title, b.title)).map((t) => t.id);
+  const showList = artistList.filter((a) => a.kind);
+
+  return {
+    tracks, albums, artists, artistList, albumList, songList, showList,
+    totalDuration: trackList.reduce((s, t) => s + (t.duration || 0), 0),
+    totalBytes: trackList.reduce((s, t) => s + (t.size || 0), 0),
+  };
+}
+
+// Search matches the full original artist text, so "Bowie" still finds "Queen/David Bowie".
+export function search(lib, query) {
+  const q = norm(query);
+  if (!q) return { artists: [], albums: [], songs: [] };
+  const words = q.split(' ');
+  const hit = (text) => { const n = norm(text); return words.every((w) => n.includes(w)); };
+  const artists = lib.artistList.filter((a) => hit(a.name)).slice(0, 20);
+  const albums = lib.albumList.filter((a) => hit(`${a.title} ${a.artistName}`)).slice(0, 30);
+  const songs = [];
+  for (const id of lib.songList) {
+    const t = lib.tracks.get(id);
+    if (hit(`${t.title} ${t.artist} ${t.album}`)) songs.push(id);
+    if (songs.length >= 100) break;
+  }
+  return { artists, albums, songs };
+}

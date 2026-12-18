@@ -1,0 +1,7 @@
+# Never publish music or test files
+*.mp3
+*.flac
+*.m4a
+*.aac
+*.wav
+testdata/

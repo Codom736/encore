@@ -1,0 +1,33 @@
+# Encore
+
+An offline music player for the songs on your iPhone. It's a home-screen web app: after the
+first install it runs entirely from the phone, with no internet needed.
+
+## Install on iPhone
+1. Open the Encore link in **Safari**. It must be Safari, because other browsers can't add web apps to the home screen.
+2. Tap **Share**, then **Add to Home Screen**.
+3. Open Encore **from the home screen icon**. The icon and a Safari tab keep separate storage, and your music lives in the icon's.
+4. Tap the gear icon, choose **Choose songs**, go to *On My iPhone → foobar2000*, and select everything.
+
+## Adding new songs later
+Put new songs in your foobar folder, then in Encore choose the same songs or folder again.
+Songs already imported are skipped and only the new ones are copied.
+
+## Phase 1 (this version)
+- Import MP3, FLAC and M4A files, with tags, album art and embedded lyrics read from the files
+- An Artists page that ignores featured artists ("Queen/David Bowie" files under Queen)
+- Musicals and soundtracks as one entry per show, plus their own tab
+- Albums, Songs and Search (search still finds featured artists)
+- Now Playing with lock-screen and car controls, shuffle and repeat
+- Tap album art to zoom: pinch, drag, double-tap
+- Remembers what was playing; logs plays for the future Stats page
+
+## Coming next
+2. Play Next / Play Last and an Up Next list
+3. Stats and a yearly Wrapped
+4. Lyrics (downloaded on Wi-Fi, shown offline)
+5. Polish, a fix-the-tags screen, and stats backup
+
+## Testing on the PC
+`powershell -ExecutionPolicy Bypass -File tools\serve.ps1`, then open http://localhost:8123/.
+When any app file changes, bump `VERSION` in `sw.js` so phones pick up the update.
