@@ -7,7 +7,7 @@ import { Player, getBookSpots, setBookSpot } from './player.js';
 import { icons } from './icons.js';
 import * as pl from './playlists.js';
 
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.2.2';
 
 // ---------- state ----------
 
@@ -631,14 +631,33 @@ async function viewSettings() {
   updateStorageLine();
 }
 
-// Measurements for fixing how the app fits the iPhone screen.
-function screenReport() {
+function safeAreas() {
   const probe = document.createElement('div');
   probe.style.cssText = 'position:fixed;left:0;top:0;width:0;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);visibility:hidden';
   document.body.appendChild(probe);
   const cs = getComputedStyle(probe);
-  const safeTop = cs.paddingTop, safeBottom = cs.paddingBottom;
+  const r = { top: parseFloat(cs.paddingTop) || 0, bottom: parseFloat(cs.paddingBottom) || 0 };
   probe.remove();
+  return r;
+}
+
+// iOS 18 bug in home-screen web apps: the app is drawn from the very top of the screen (under the
+// clock) but sized as if the clock area weren't there, leaving a dead strip at the bottom exactly as
+// tall as the clock area. When that's what's happening, stretch the app down by the missing amount.
+let viewportFix = 0;
+function fixViewport() {
+  const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  const fullHeight = innerWidth < innerHeight ? screen.height : screen.width;
+  const missing = Math.round(fullHeight - innerHeight);
+  const { top } = safeAreas();
+  viewportFix = standalone && missing > 0 && Math.abs(missing - top) <= 3 ? missing : 0;
+  document.documentElement.style.setProperty('--vfix', viewportFix + 'px');
+}
+
+// Measurements for fixing how the app fits the iPhone screen.
+function screenReport() {
+  const { top: st, bottom: sb } = safeAreas();
+  const safeTop = st + 'px', safeBottom = sb + 'px';
   const app = document.getElementById('app').getBoundingClientRect();
   const tabs = document.getElementById('tabs').getBoundingClientRect();
   const ios = (navigator.userAgent.match(/OS (\d+)_(\d+)/) || []).slice(1).join('.') || 'not iOS';
@@ -647,7 +666,7 @@ function screenReport() {
     `screen ${screen.width}×${screen.height} · window ${innerWidth}×${innerHeight}`,
     `visual ${Math.round(visualViewport ? visualViewport.height : 0)} · html ${document.documentElement.clientHeight}`,
     `safe top ${safeTop} · safe bottom ${safeBottom}`,
-    `app ${Math.round(app.top)}→${Math.round(app.bottom)} · tabs end ${Math.round(tabs.bottom)}`,
+    `app ${Math.round(app.top)}→${Math.round(app.bottom)} · tabs end ${Math.round(tabs.bottom)} · fix ${viewportFix}`,
   ].join('\n');
 }
 
@@ -1447,6 +1466,9 @@ async function start() {
   $('#npBack').innerHTML = icons.back15;
   $('#npFwd').innerHTML = icons.fwd15;
   $('#zoomClose').innerHTML = icons.close;
+  fixViewport();
+  window.addEventListener('resize', fixViewport);
+  window.addEventListener('orientationchange', () => setTimeout(fixViewport, 300));
   bindSheetDrag();
   bindZoomGestures();
   try {
