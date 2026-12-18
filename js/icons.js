@@ -20,6 +20,7 @@ export const icons = {
   minus: svg('<circle cx="12" cy="12" r="10" fill="#ff453a"/><path d="M7 12h10" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>'),
   album: svg('<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/>'),
   edit: svg('<path fill="currentColor" d="m15.2 4.6 4.2 4.2L9 19.2H4.8V15L15.2 4.6Z"/>'),
+  chart: svg('<rect x="4" y="12" width="3.6" height="8" rx="1.2" fill="currentColor"/><rect x="10.2" y="6" width="3.6" height="14" rx="1.2" fill="currentColor"/><rect x="16.4" y="9" width="3.6" height="11" rx="1.2" fill="currentColor"/>'),
   search: svg('<circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="m15.5 15.5 5 5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>'),
   gear: svg('<path fill="currentColor" d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7 7 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7 7 0 0 0-1.7 1l-2.5-1-2 3.5L6.5 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.8 1.7 1l.4 2.6h4l.4-2.6c.6-.2 1.2-.6 1.7-1l2.5 1 2-3.5L19.4 13ZM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z" transform="translate(-1 0)"/>'),
   back: svg('<path d="M15 4 7 12l8 8" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>'),

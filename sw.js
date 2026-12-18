@@ -1,18 +1,20 @@
 // sw.js — keeps a copy of Encore's own files on the phone so the app opens with no internet.
 // Bump VERSION whenever any app file changes; the phone then offers an "Update" button.
-const VERSION = 'encore-v1.2.3';
+const VERSION = 'encore-v1.3.0';
 const FILES = [
   './',
   'index.html',
   'manifest.webmanifest',
   'css/app.css',
   'js/app.js',
+  'js/backup.js',
   'js/db.js',
   'js/icons.js',
   'js/importer.js',
   'js/library.js',
   'js/player.js',
   'js/playlists.js',
+  'js/stats.js',
   'js/tags.js',
   'icons/apple-touch-icon.png',
   'icons/icon-192.png',

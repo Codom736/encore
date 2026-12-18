@@ -97,6 +97,22 @@ export async function deleteTracks(ids) {
   return finished(tx);
 }
 
+// Every [key, value] pair in a store.
+export async function entries(store) {
+  const d = await open();
+  return new Promise((resolve, reject) => {
+    const out = [];
+    const req = d.transaction(store).objectStore(store).openCursor();
+    req.onsuccess = () => {
+      const c = req.result;
+      if (!c) { resolve(out); return; }
+      out.push([c.key, c.value]);
+      c.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
 export async function keys(store) {
   const d = await open();
   return asPromise(d.transaction(store).objectStore(store).getAllKeys());

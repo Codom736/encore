@@ -6,8 +6,10 @@ import { importFiles, sourceKey } from './importer.js';
 import { Player, getBookSpots, setBookSpot } from './player.js';
 import { icons } from './icons.js';
 import * as pl from './playlists.js';
+import { makeBackup, restoreBackup } from './backup.js';
+import { PERIODS, loadHistory, computeStats, libraryStats, wrappedYears, computeWrapped } from './stats.js';
 
-const APP_VERSION = '1.2.3';
+const APP_VERSION = '1.3.0';
 
 // ---------- state ----------
 
@@ -26,6 +28,7 @@ const SECTIONS = [
   { view: 'playlists', label: 'Playlists', icon: 'playlist' },
   { view: 'musicals', label: 'Musicals & Soundtracks', icon: 'musicals' },
   { view: 'books', label: 'Audiobooks', icon: 'book' },
+  { view: 'stats', label: 'Stats', icon: 'chart' },
 ];
 const stacks = Object.fromEntries(TABS.map((t) => [t.id, [{ view: t.root }]]));
 let tab = 'library';
@@ -147,7 +150,7 @@ function render() {
   const views = {
     home: viewHome, artists: viewArtists, albums: viewAlbums, songs: viewSongs, musicals: viewMusicals, books: viewBooks,
     search: viewSearch, artist: viewArtist, album: viewAlbum, book: viewBook, settings: viewSettings,
-    playlists: viewPlaylists, playlist: viewPlaylist,
+    playlists: viewPlaylists, playlist: viewPlaylist, stats: viewStats, statlist: viewStatList,
   };
   if (!lib.tracks.size && p.view !== 'settings') content.innerHTML = viewEmpty();
   else views[p.view](p);
@@ -158,6 +161,7 @@ function titleOf(p) {
   if (p.view === 'artist') { const a = lib.artists.get(p.key); return a ? a.name : ''; }
   if (p.view === 'album' || p.view === 'book') { const a = lib.albums.get(p.key); return a ? a.title : ''; }
   if (p.view === 'playlist') { const x = pl.getPlaylist(p.key); return x ? x.name : ''; }
+  if (p.view === 'statlist') return STATLIST_TITLES[p.type] || 'Top';
   if (p.view === 'settings') return 'Settings';
   if (p.view === 'home') return 'Library';
   if (p.view === 'search') return 'Search';
@@ -277,7 +281,7 @@ function viewHome() {
     + `<div class="menu">${SECTIONS.map((s) => `<div class="row menu-row" data-act="open" data-view="${s.view}">
         <span class="menu-icon">${icons[s.icon]}</span>
         <div class="row-text"><div class="row-title">${s.label}</div></div>
-        <span class="menu-count">${counts[s.view].toLocaleString()}</span>
+        <span class="menu-count">${counts[s.view] === undefined ? '' : counts[s.view].toLocaleString()}</span>
         <span class="chev">${icons.back}</span>
       </div>`).join('')}</div>`
     + (lib.recentAlbums.length ? `<h2 class="section">Recently Added</h2><div class="grid">${lib.recentAlbums.map((al) => albumCard(al)).join('')}</div>` : '');
@@ -364,6 +368,260 @@ function pickPlaylist(ids) {
     toast(added ? `Added ${plural(added, 'song')} to "${name}".${skipped ? ` ${skipped} already there.` : ''}` : `Already in "${name}".`);
     if (page().view === 'playlist' || page().view === 'playlists') render();
   });
+}
+
+// ---------- stats ----------
+
+const STATLIST_TITLES = { artists: 'Top Artists', songs: 'Top Songs', albums: 'Top Albums' };
+
+function fmtListen(ms) {
+  const min = Math.round(ms / 60000);
+  if (min < 120) return `${min.toLocaleString()} min`;
+  const h = ms / 3600000;
+  return `${h >= 100 ? Math.round(h).toLocaleString() : h.toFixed(1)} hours`;
+}
+
+// One ranked row. Artists/albums open their page; songs play (and have the hold menu).
+function rankRow(item, i, metric, listIndex = -1) {
+  let attrs = '';
+  if (item.link && item.link.view === 'artist') attrs = `data-act="artist" data-key="${esc(item.link.key)}" data-menu="artist"`;
+  else if (item.link && item.link.view === 'album') attrs = `data-act="album" data-key="${esc(item.link.key)}" data-menu="album"`;
+  else if (item.trackId && listIndex >= 0) attrs = `data-act="play" data-i="${listIndex}" data-menu="song" data-key="${item.trackId}"`;
+  return `<div class="row rank-row" ${attrs}>
+    <span class="rank">${i + 1}</span>
+    ${artTag(item.art, item.round ? 'sm round' : 'sm')}
+    <div class="row-text"><div class="row-title">${esc(item.title)}</div>${item.sub ? `<div class="row-sub">${esc(item.sub)}</div>` : ''}</div>
+    <span class="row-time">${metric}</span>
+  </div>`;
+}
+const playsText = (n) => plural(n, 'play');
+
+// Column chart: one series, so one color and no legend. The tallest column is labeled;
+// tap (or hover) any column for its exact value.
+function columnChart(bars, unit, { every = 1 } = {}) {
+  if (!bars.length) return '';
+  const max = Math.max(...bars.map((b) => b.value));
+  const top = Math.max(1, max);
+  const maxIdx = max > 0 ? bars.findIndex((b) => b.value === max) : -1;
+  const n = bars.length;
+  return `<div class="chart" role="img" aria-label="${esc(bars.map((b) => `${b.label}: ${b.value} ${unit}`).join(', '))}">
+    <div class="chart-plot" style="--cols:${n}">
+      ${bars.map((b, i) => `<div class="col${i > n * 0.75 ? ' right' : i < n * 0.25 ? ' left' : ''}" style="--h:${(b.value / top) * 100}%" data-tip="${esc(b.label)} · ${b.value.toLocaleString()} ${unit}"><i style="height:var(--h)"></i>${i === maxIdx ? `<em>${b.value.toLocaleString()} ${unit}</em>` : ''}</div>`).join('')}
+    </div>
+    <div class="chart-x" style="--cols:${n}">${bars.map((b, i) => `<span>${i % every === 0 || i === n - 1 ? esc(b.short) : ''}</span>`).join('')}</div>
+  </div>`;
+}
+
+// Horizontal bars with the number at the end (decades, genres).
+function barList(items, unit) {
+  if (!items.length) return '';
+  const max = Math.max(1, ...items.map((x) => x.value));
+  return `<div class="hbars">${items.map((x) => `<div class="hbar" data-tip="${esc(x.label)} · ${x.value.toLocaleString()} ${unit}">
+      <span class="hbar-label">${esc(x.label)}</span>
+      <span class="hbar-track"><i style="width:${Math.max(2, (x.value / max) * 100)}%"></i></span>
+      <span class="hbar-value">${x.value.toLocaleString()}</span>
+    </div>`).join('')}</div>`;
+}
+
+const statTile = (label, value, note = '') => `<div class="tile"><span>${esc(label)}</span><b>${value}</b>${note ? `<small>${esc(note)}</small>` : ''}</div>`;
+
+function viewStats(p) {
+  p.period ||= 'month';
+  if (p.restore == null) content.innerHTML = largeTitle('Stats') + '<p class="hint pad">Adding up your listening…</p>';
+  loadHistory().then((hist) => {
+    if (page() !== p) return;
+    renderStats(p, hist);
+    hydrateArt(content);
+    if (p.restore != null) { content.scrollTop = p.restore; p.restore = null; }
+  });
+}
+
+function renderStats(p, hist) {
+  const s = computeStats(hist, lib, p.period);
+  const L = libraryStats(lib);
+  const per = PERIODS.find((x) => x.id === p.period);
+  const year = new Date().getFullYear();
+  const songIds = s.topSongs.slice(0, 5).map((x) => x.trackId).filter(Boolean);
+  p.list = songIds;
+  const top = (type, items, metric) => {
+    if (!items.length) return '';
+    return `<div class="section-head"><h2 class="section">${STATLIST_TITLES[type]}</h2>${items.length > 5 ? `<button class="link-btn" data-act="see-all" data-type="${type}">See all</button>` : ''}</div>
+      ${items.slice(0, 5).map((x, i) => rankRow(x, i, metric(x), type === 'songs' && x.trackId ? songIds.indexOf(x.trackId) : -1)).join('')}`;
+  };
+  const yearWrapped = computeWrapped(hist, lib, year);
+  const pastYears = wrappedYears(hist).filter((y) => y !== year);
+  const daily = p.period === 'week' || p.period === 'month';
+
+  content.innerHTML = `
+    ${largeTitle('Stats')}
+    <div class="seg" role="tablist">${PERIODS.map((x) => `<button class="${x.id === p.period ? 'on' : ''}" data-act="stat-period" data-period="${x.id}" role="tab" aria-selected="${x.id === p.period}">${x.label}</button>`).join('')}</div>
+
+    <button class="wrapped-card" data-act="wrapped" data-year="${year}">
+      <span class="wc-kicker">Encore Wrapped</span>
+      <span class="wc-title">Your ${year} so far</span>
+      <span class="wc-sub">${yearWrapped.minutes.toLocaleString()} minutes · ${plural(yearWrapped.artists, 'artist')} · tap to play</span>
+    </button>
+
+    <div class="hero">
+      <div class="hero-label">Listening time · ${esc(per.long)}</div>
+      <div class="hero-value">${fmtListen(s.listenMs)}</div>
+    </div>
+    <div class="tiles">
+      ${statTile('Plays', s.plays.toLocaleString())}
+      ${statTile('Artists', s.artists.toLocaleString())}
+      ${statTile('Songs', s.songs.toLocaleString())}
+      ${statTile('Streak', `${s.streak.current} ${s.streak.current === 1 ? 'day' : 'days'}`, `Best: ${s.streak.longest}`)}
+    </div>
+    ${s.plays ? '' : '<p class="hint pad">No listening yet in this period. Play some music and check back. A song counts once you\'ve heard 30 seconds of it (or half, for short ones).</p>'}
+
+    ${top('artists', s.topArtists, (x) => playsText(x.plays))}
+    ${top('songs', s.topSongs, (x) => playsText(x.plays))}
+    ${top('albums', s.topAlbums, (x) => playsText(x.plays))}
+
+    <h2 class="section">Listening</h2>
+    <p class="hint pad">Minutes of music per ${daily ? 'day' : s.bars.length && /^\d{4}$/.test(s.bars[0].label) ? 'year' : 'month'}. Tap a bar for the exact number.</p>
+    ${columnChart(s.bars, 'min', { every: p.period === 'month' ? 5 : 1 })}
+
+    ${s.favorite ? `<h2 class="section">Time of day</h2>
+      <p class="hint pad">You listen most in the <b>${s.favorite.name.toLowerCase()}</b>. Plays by hour:</p>
+      ${columnChart(s.hours.map((v, h) => ({ label: hourName(h), short: h % 6 === 0 ? hourName(h) : '', value: v })), 'plays')}` : ''}
+
+    ${lib.bookList.length || s.books.ms ? `<h2 class="section">Audiobooks</h2>
+      <div class="tiles">
+        ${statTile('Listened', fmtListen(s.books.ms))}
+        ${statTile('Finished', s.books.finished.toLocaleString(), s.books.finished === 1 ? 'book' : 'books')}
+      </div>
+      ${s.books.current ? `<div class="row" data-act="book" data-key="${esc(s.books.current.key)}">${artTag(s.books.current.artId, 'sm')}<div class="row-text"><div class="row-title">${esc(s.books.current.title)}</div><div class="row-sub">Currently listening · ${esc(s.books.current.artistName)}</div></div><span class="chev">${icons.back}</span></div>` : ''}` : ''}
+
+    <h2 class="section">Your library</h2>
+    <div class="tiles">
+      ${statTile('Songs', L.songs.toLocaleString())}
+      ${statTile('Albums', L.albums.toLocaleString())}
+      ${statTile('Artists', L.artists.toLocaleString())}
+      ${statTile('Music', fmtListen(L.duration * 1000))}
+    </div>
+    ${L.biggest.length ? `<h3 class="subhead">Biggest artists</h3>${L.biggest.map((x, i) => rankRow(x, i, plural(x.value, 'song'))).join('')}` : ''}
+    ${L.decades.length ? `<h3 class="subhead">Decades</h3><p class="hint pad">Songs by release year${L.taggedYears < L.songs ? ` (${L.taggedYears.toLocaleString()} of ${L.songs.toLocaleString()} songs have a year)` : ''}.</p>${barList(L.decades, 'songs')}` : ''}
+    ${L.genres.length ? `<h3 class="subhead">Top genres</h3>${barList(L.genres, 'songs')}` : ''}
+
+    ${pastYears.length ? `<h2 class="section">Past Wrapped</h2>${pastYears.map((y) => `<div class="row" data-act="wrapped" data-year="${y}"><span class="menu-icon">${icons.chart}</span><div class="row-text"><div class="row-title">Your ${y} Wrapped</div></div><span class="chev">${icons.back}</span></div>`).join('')}` : ''}
+    <p class="hint center pad">Stats count from the day you started using Encore.</p>`;
+}
+
+const hourName = (h) => (h === 0 ? '12a' : h < 12 ? `${h}a` : h === 12 ? '12p' : `${h - 12}p`);
+
+function viewStatList(p) {
+  content.innerHTML = '<p class="hint pad">Loading…</p>';
+  loadHistory().then((hist) => {
+    if (page() !== p) return;
+    const s = computeStats(hist, lib, p.period);
+    const items = { artists: s.topArtists, songs: s.topSongs, albums: s.topAlbums }[p.type] || [];
+    const songIds = p.type === 'songs' ? items.map((x) => x.trackId).filter(Boolean) : [];
+    p.list = songIds;
+    const per = PERIODS.find((x) => x.id === p.period);
+    content.innerHTML = largeTitle(STATLIST_TITLES[p.type]) + `<p class="hint pad">${esc(per.long)} · ${plural(items.length, p.type.slice(0, -1))}</p><div class="vlist" id="vl"></div>`;
+    virtualList($('#vl'), items, (x, i) => rankRow(x, i, playsText(x.plays), x.trackId ? songIds.indexOf(x.trackId) : -1));
+  });
+}
+
+// Tap or hover a chart bar to see its value.
+const chartTip = document.createElement('div');
+chartTip.className = 'chart-tip';
+document.body.appendChild(chartTip);
+function showChartTip(el) {
+  const r = el.getBoundingClientRect();
+  chartTip.textContent = el.dataset.tip;
+  chartTip.classList.add('show');
+  const w = chartTip.offsetWidth;
+  chartTip.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+  chartTip.style.top = Math.max(8, r.top - chartTip.offsetHeight - 8) + 'px';
+  el.closest('.chart, .hbars')?.querySelectorAll('.on').forEach((x) => x.classList.remove('on'));
+  el.classList.add('on');
+}
+function hideChartTip() {
+  chartTip.classList.remove('show');
+  content.querySelectorAll('.col.on, .hbar.on').forEach((x) => x.classList.remove('on'));
+}
+content.addEventListener('pointerover', (e) => { const el = e.target.closest('[data-tip]'); if (el && e.pointerType === 'mouse') showChartTip(el); });
+content.addEventListener('pointerout', (e) => { if (e.pointerType === 'mouse' && e.target.closest('[data-tip]')) hideChartTip(); });
+content.addEventListener('click', (e) => { const el = e.target.closest('[data-tip]'); if (el) showChartTip(el); else hideChartTip(); });
+content.addEventListener('scroll', hideChartTip, { passive: true });
+
+// ---------- Wrapped: a swipe-through year in review ----------
+
+const wrappedEl = document.createElement('section');
+wrappedEl.id = 'wrapped';
+wrappedEl.setAttribute('aria-label', 'Wrapped');
+document.body.appendChild(wrappedEl);
+let wrappedCards = [];
+let wrappedAt = 0;
+
+async function openWrapped(year) {
+  const hist = await loadHistory();
+  const w = computeWrapped(hist, lib, year);
+  wrappedCards = wrappedDeck(w);
+  wrappedAt = 0;
+  wrappedEl.classList.add('open');
+  showWrappedCard();
+}
+function closeWrapped() { wrappedEl.classList.remove('open'); wrappedEl.innerHTML = ''; }
+
+function showWrappedCard() {
+  const c = wrappedCards[wrappedAt];
+  wrappedEl.innerHTML = `
+    <div class="wr-card wr-${c.theme}">
+      <div class="wr-progress">${wrappedCards.map((_, i) => `<i class="${i < wrappedAt ? 'done' : i === wrappedAt ? 'now' : ''}"></i>`).join('')}</div>
+      <button class="wr-close" data-wr="close" aria-label="Close">${icons.close}</button>
+      <div class="wr-body">${c.html}</div>
+      <div class="wr-hint">${wrappedAt < wrappedCards.length - 1 ? 'Tap to continue' : 'Tap to close'}</div>
+    </div>`;
+  hydrateArtIn(wrappedEl);
+}
+
+wrappedEl.addEventListener('click', (e) => {
+  if (e.target.closest('[data-wr="close"]')) { closeWrapped(); return; }
+  const back = e.clientX < innerWidth * 0.3;
+  if (back) { if (wrappedAt > 0) { wrappedAt--; showWrappedCard(); } return; }
+  if (wrappedAt < wrappedCards.length - 1) { wrappedAt++; showWrappedCard(); } else closeWrapped();
+});
+
+function wrappedDeck(w) {
+  const yr = w.soFar ? `${w.year} so far` : String(w.year);
+  const cards = [];
+  const add = (theme, html) => cards.push({ theme, html });
+  const list = (items, metric) => `<ol class="wr-list">${items.map((x, i) => `<li><span class="wr-rank">${i + 1}</span>${artTag(x.art, x.round ? 'sm round' : 'sm')}<span class="wr-name"><b>${esc(x.title)}</b>${x.sub ? `<small>${esc(x.sub)}</small>` : ''}</span><span class="wr-num">${metric(x)}</span></li>`).join('')}</ol>`;
+
+  add('a', `<p class="wr-kicker">Encore Wrapped</p><h1 class="wr-big">Your ${esc(yr)}</h1><p class="wr-text">A look back at what you listened to.</p>`);
+  if (!w.plays) {
+    add('b', `<h2 class="wr-mid">Not much to show yet</h2><p class="wr-text">Play some music in Encore and your ${esc(String(w.year))} Wrapped will fill in as you go.</p>`);
+    return cards;
+  }
+  const days = w.minutes / 1440;
+  add('b', `<p class="wr-kicker">You listened for</p><h1 class="wr-huge">${w.minutes.toLocaleString()}</h1><p class="wr-text">minutes of music${days >= 1 ? `. That's ${days >= 10 ? Math.round(days) : days.toFixed(1)} whole days.` : '.'}</p>`);
+  const ta = w.topArtists[0];
+  if (ta) add('c', `<p class="wr-kicker">Your top ${ta.sub === 'Musical' || ta.sub === 'Soundtrack' ? 'show' : 'artist'}</p>${artTag(ta.art, ta.round ? 'wr-art round' : 'wr-art')}<h1 class="wr-mid">${esc(ta.title)}</h1><p class="wr-text">${playsText(ta.plays)}</p>`);
+  if (w.topArtists.length > 1) add('d', `<p class="wr-kicker">Your top artists</p>${list(w.topArtists, (x) => x.plays.toLocaleString())}`);
+  const ts = w.topSongs[0];
+  if (ts) add('a', `<p class="wr-kicker">Your top song</p>${artTag(ts.art, 'wr-art')}<h1 class="wr-mid">${esc(ts.title)}</h1><p class="wr-text">${esc(ts.sub)} · ${playsText(ts.plays)}</p>`);
+  if (w.topSongs.length > 1) add('b', `<p class="wr-kicker">Your top songs</p>${list(w.topSongs, (x) => x.plays.toLocaleString())}`);
+  if (w.topAlbum) add('c', `<p class="wr-kicker">Your top album</p>${artTag(w.topAlbum.art, 'wr-art')}<h1 class="wr-mid">${esc(w.topAlbum.title)}</h1><p class="wr-text">${esc(w.topAlbum.sub)} · ${playsText(w.topAlbum.plays)}</p>`);
+  add('d', `<p class="wr-kicker">You played</p><h1 class="wr-huge">${w.artists.toLocaleString()}</h1><p class="wr-text">different artists and ${plural(w.songs, 'different song')}${w.newArtists ? `. <b>${w.newArtists.toLocaleString()}</b> of those artists were new to you this year.` : '.'}</p>`);
+  if (w.favorite) {
+    const busy = w.busiest ? new Date(w.busiest.day + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }) : '';
+    add('a', `<p class="wr-kicker">You're ${esc(w.favorite.title)}</p><h1 class="wr-mid">${esc(w.favorite.name)}</h1><p class="wr-text">is when you listened most.${busy ? ` Your biggest day was <b>${esc(busy)}</b>, with ${Math.round(w.busiest.ms / 60000).toLocaleString()} minutes.` : ''}</p>`);
+  }
+  if (w.longestStreak > 1) add('b', `<p class="wr-kicker">Your longest streak</p><h1 class="wr-huge">${w.longestStreak}</h1><p class="wr-text">days in a row with music.</p>`);
+  if (w.topShow && w.topShow !== ta) add('c', `<p class="wr-kicker">Your top ${w.topShow.sub === 'Soundtrack' ? 'soundtrack' : 'musical'}</p>${artTag(w.topShow.art, 'wr-art')}<h1 class="wr-mid">${esc(w.topShow.title)}</h1><p class="wr-text">${playsText(w.topShow.plays)}</p>`);
+  if (w.bookHours || w.booksFinished) add('d', `<p class="wr-kicker">Audiobooks</p><h1 class="wr-huge">${w.bookHours}</h1><p class="wr-text">hours of listening${w.booksFinished ? ` and ${plural(w.booksFinished, 'book')} finished` : ''}.</p>`);
+  add('a', `<p class="wr-kicker">Your ${esc(yr)}</p>
+    <div class="wr-summary">
+      <div><small>Minutes</small><b>${w.minutes.toLocaleString()}</b></div>
+      <div><small>Top artist</small><b>${esc(ta ? ta.title : '—')}</b></div>
+      <div><small>Top song</small><b>${esc(ts ? ts.title : '—')}</b></div>
+      <div><small>Artists</small><b>${w.artists.toLocaleString()}</b></div>
+    </div>
+    <p class="wr-text">${w.soFar ? 'Check back as the year goes on.' : 'Thanks for listening.'}</p>`);
+  return cards;
 }
 
 // ---------- audiobooks ----------
@@ -603,6 +861,13 @@ async function viewSettings() {
       <p class="hint">${fmtLong(lib.totalDuration)} of music${lib.bookList.length ? ` · ${fmtLong(lib.bookDuration)} of audiobooks` : ''} · ${fmtBytes(lib.totalBytes)}</p>
       <p class="hint" id="storageLine">Checking storage…</p>
     </div>
+    <div class="panel">
+      <h2>Backup</h2>
+      <p class="hint">Saves your playlists, listening history, audiobook spots and other choices to a small file (not the music itself). Restore it in a fresh Encore after importing your music again.</p>
+      <button class="big-btn secondary" data-act="backup-save">${icons.folder}<span>Save a backup</span></button>
+      <label class="big-btn secondary">${icons.sync}<span>Restore a backup</span>
+        <input type="file" id="pickBackup" accept="application/json,.json" hidden></label>
+    </div>
     ${deletedKeys.length ? `<div class="panel">
       <h2>Deleted songs</h2>
       <p class="hint">${plural(deletedKeys.length, 'song')} you deleted from Encore ${deletedKeys.length === 1 ? 'is' : 'are'} skipped when you sync, so ${deletedKeys.length === 1 ? 'it doesn\'t' : 'they don\'t'} come back.</p>
@@ -620,6 +885,12 @@ async function viewSettings() {
     </div>
     <p class="hint center pad">Encore ${APP_VERSION} · works offline</p>`;
 
+  const backupInput = document.getElementById('pickBackup');
+  backupInput.addEventListener('change', () => {
+    const file = backupInput.files[0];
+    backupInput.value = '';
+    if (file) restoreFromFile(file);
+  });
   for (const id of ['pickFiles', 'pickFolder']) {
     const input = document.getElementById(id);
     if (input) input.addEventListener('change', () => {
@@ -650,6 +921,42 @@ function checkShortWindow() {
   const { top } = safeAreas();
   const short = standalone && top > 0 && Math.abs(fullHeight - innerHeight - top) <= 3;
   document.documentElement.classList.toggle('ios-short', short);
+}
+
+// ---------- backup & restore ----------
+
+async function saveBackup() {
+  const data = await makeBackup(lib);
+  const day = new Date().toISOString().slice(0, 10);
+  const file = new File([JSON.stringify(data)], `Encore backup ${day}.json`, { type: 'application/json' });
+  // On iPhone this opens the Share sheet: choose "Save to Files".
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Encore backup' }); return; } catch (err) { if (err.name === 'AbortError') return; }
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = file.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function restoreFromFile(file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { alert("That file couldn't be read as an Encore backup."); return; }
+  try {
+    const r = await restoreBackup(data, lib);
+    await reloadLibrary();
+    const lines = [
+      `Restored ${plural(r.playlists, 'playlist')}, ${plural(r.plays, 'play')} of listening history and ${plural(r.books, 'audiobook spot')}.`,
+    ];
+    if (r.songsMissing) lines.push(`${plural(r.songsMissing, 'playlist song')} weren't found. Import the rest of your music, then restore the same backup again to fill them in.`);
+    alert(lines.join('\n\n'));
+  } catch (err) {
+    alert(err.message || String(err));
+  }
 }
 
 // Measurements for fixing how the app fits the iPhone screen.
@@ -1357,6 +1664,10 @@ document.addEventListener('click', (e) => {
     case 'pl-rename': renamePlaylist(page().key); break;
     case 'pl-delete': removePlaylist(page().key); break;
     case 'q-jump': if (el.closest('#content')) player.playList(list, +el.dataset.i, { label }); break; // editable playlist rows
+    case 'backup-save': saveBackup(); break;
+    case 'stat-period': page().period = el.dataset.period; page().restore = content.scrollTop; render(); break;
+    case 'see-all': push({ view: 'statlist', type: el.dataset.type, period: page().period }); break;
+    case 'wrapped': openWrapped(+el.dataset.year); break;
     case 'allow-deleted': deletedKeys = []; db.put('kv', [], 'deletedKeys').then(render); break;
     case 'open': push({ view: el.dataset.view }); break;
     case 'book': goTo({ view: 'book', key: el.dataset.key }); break;

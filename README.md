@@ -37,8 +37,14 @@ Songs already imported are skipped and only the new ones are copied.
 - Playlists on the Library page: create, add to, reorder, rename, delete
 - Deleted songs are remembered so Sync doesn't bring them back (can be undone in Settings)
 
+## 1.3 (Phase 3)
+- Stats (on the Library page): listening time, plays, streaks, top artists/songs/albums
+  (top 5 + See all) for Week / Month / Year / All time, listening and time-of-day charts,
+  audiobook stats, and library charts (biggest artists, decades, genres)
+- Wrapped: "Your year so far" anytime, plus past years; tap through the cards
+- Backup & Restore in Settings (playlists, history, audiobook spots, choices; not the music)
+
 ## Coming next
-3. Stats and a yearly Wrapped
 4. Lyrics (downloaded on Wi-Fi, shown offline)
 5. Polish, a fix-the-tags screen, and stats backup
 
