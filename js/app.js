@@ -7,7 +7,7 @@ import { Player, getBookSpots, setBookSpot } from './player.js';
 import { icons } from './icons.js';
 import * as pl from './playlists.js';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 
 // ---------- state ----------
 
@@ -613,6 +613,11 @@ async function viewSettings() {
       <p class="hint">Removes every song from Encore (your foobar folder isn't touched). Your listening history is kept.</p>
       <button class="big-btn danger" data-act="wipe">${icons.trash}<span>Delete all music from Encore</span></button>
     </div>
+    <div class="panel">
+      <h2>Screen check</h2>
+      <p class="hint">If Encore doesn't fit your screen right, send Claude these numbers (a screenshot of this box is perfect).</p>
+      <pre class="diag">${esc(screenReport())}</pre>
+    </div>
     <p class="hint center pad">Encore ${APP_VERSION} · works offline</p>`;
 
   for (const id of ['pickFiles', 'pickFolder']) {
@@ -624,6 +629,26 @@ async function viewSettings() {
     });
   }
   updateStorageLine();
+}
+
+// Measurements for fixing how the app fits the iPhone screen.
+function screenReport() {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;left:0;top:0;width:0;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);visibility:hidden';
+  document.body.appendChild(probe);
+  const cs = getComputedStyle(probe);
+  const safeTop = cs.paddingTop, safeBottom = cs.paddingBottom;
+  probe.remove();
+  const app = document.getElementById('app').getBoundingClientRect();
+  const tabs = document.getElementById('tabs').getBoundingClientRect();
+  const ios = (navigator.userAgent.match(/OS (\d+)_(\d+)/) || []).slice(1).join('.') || 'not iOS';
+  return [
+    `iOS ${ios} · home screen app: ${navigator.standalone === true || matchMedia('(display-mode: standalone)').matches ? 'yes' : 'no'}`,
+    `screen ${screen.width}×${screen.height} · window ${innerWidth}×${innerHeight}`,
+    `visual ${Math.round(visualViewport ? visualViewport.height : 0)} · html ${document.documentElement.clientHeight}`,
+    `safe top ${safeTop} · safe bottom ${safeBottom}`,
+    `app ${Math.round(app.top)}→${Math.round(app.bottom)} · tabs end ${Math.round(tabs.bottom)}`,
+  ].join('\n');
 }
 
 async function updateStorageLine() {
