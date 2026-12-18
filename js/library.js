@@ -65,7 +65,8 @@ function mostCommon(values) {
   return best;
 }
 
-export function buildLibrary(trackList) {
+// overrides.albums[albumKey] = 'book' | 'music' — the user's "Move to Audiobooks / Music" choices.
+export function buildLibrary(trackList, overrides = {}) {
   const tracks = new Map();
   for (const t of trackList) {
     t.primary = primaryArtist(t.artist) || primaryArtist(t.albumArtist) || 'Unknown Artist';
@@ -101,11 +102,16 @@ export function buildLibrary(trackList) {
     for (const g of groups) {
       g.sort((a, b) => (a.discNo || 1) - (b.discNo || 1) || (a.trackNo || 999) - (b.trackNo || 999) || norm(a.title).localeCompare(norm(b.title)));
       const key = 'al:' + titleKey + '|' + (isShow ? 'show' : g.ownerKey);
+      const override = (overrides.albums || {})[key];
+      const isBook = override ? override === 'book' : looksLikeBook(g);
       const artistName = mostCommon(g.map((t) => t.owner))
-        || (g.some((t) => isVarious(t.albumArtist)) || isShow ? 'Various Artists' : mostCommon(g.map((t) => t.primary)));
+        || (g.some((t) => isVarious(t.albumArtist)) || (isShow && !isBook) ? 'Various Artists' : mostCommon(g.map((t) => t.primary)));
       const album = {
         key,
-        title: hasTitle ? g[0].album : 'Unknown Album',
+        isBook,
+        autoBook: looksLikeBook(g),
+        title: hasTitle ? g[0].album : isBook ? g[0].title : 'Unknown Album',
+        addedAt: Math.max(...g.map((t) => t.addedAt || 0)),
         artistName,
         year: mostCommon(g.map((t) => t.year)),
         genre: mostCommon(g.map((t) => t.genre)),
@@ -113,20 +119,22 @@ export function buildLibrary(trackList) {
         trackIds: g.map((t) => t.id),
         duration: g.reduce((s, t) => s + (t.duration || 0), 0),
         discs: new Set(g.map((t) => t.discNo || 1)).size,
-        show: isShow ? showName(g[0].album) : null,
-        showKind: isShow ? (g.some((t) => STAGE.test(`${t.album} ${t.albumArtist || ''} ${t.genre || ''}`)) ? 'Musical' : 'Soundtrack') : null,
+        show: isShow && !isBook ? showName(g[0].album) : null,
+        showKind: isShow && !isBook ? (g.some((t) => STAGE.test(`${t.album} ${t.albumArtist || ''} ${t.genre || ''}`)) ? 'Musical' : 'Soundtrack') : null,
       };
       albums.set(key, album);
       for (const t of g) {
         t.albumKey = key;
+        t.isBook = isBook;
         t.art = t.artId || album.artId; // songs without their own art borrow the album's
       }
     }
   }
 
-  // 2. Artists page entries: real artists plus one entry per show.
+  // 2. Artists page entries: real artists plus one entry per show. Audiobooks stay out.
   const artists = new Map();
-  for (const t of trackList) {
+  const music = trackList.filter((t) => !t.isBook);
+  for (const t of music) {
     const al = albums.get(t.albumKey);
     let key, name, kind = null;
     if (al.show) { key = 'show:' + norm(al.show); name = al.show; kind = al.showKind; }
@@ -156,31 +164,46 @@ export function buildLibrary(trackList) {
     a.duration = a.trackIds.reduce((s, id) => s + (tracks.get(id).duration || 0), 0);
   }
 
+  const allAlbums = [...albums.values()];
   const artistList = [...artists.values()].sort((a, b) => compareNames(a.name, b.name));
-  const albumList = [...albums.values()].sort((a, b) => compareNames(a.title, b.title));
-  const songList = [...trackList].sort((a, b) => compareNames(a.title, b.title)).map((t) => t.id);
+  const albumList = allAlbums.filter((a) => !a.isBook).sort((a, b) => compareNames(a.title, b.title));
+  const bookList = allAlbums.filter((a) => a.isBook).sort((a, b) => compareNames(a.title, b.title));
+  const songList = [...music].sort((a, b) => compareNames(a.title, b.title)).map((t) => t.id);
   const showList = artistList.filter((a) => a.kind);
+  const recentAlbums = allAlbums.filter((a) => !a.isBook).sort((a, b) => b.addedAt - a.addedAt).slice(0, 12);
 
   return {
-    tracks, albums, artists, artistList, albumList, songList, showList,
-    totalDuration: trackList.reduce((s, t) => s + (t.duration || 0), 0),
+    tracks, albums, artists, artistList, albumList, songList, showList, bookList, recentAlbums,
+    totalDuration: music.reduce((s, t) => s + (t.duration || 0), 0),
+    bookDuration: bookList.reduce((s, b) => s + b.duration, 0),
     totalBytes: trackList.reduce((s, t) => s + (t.size || 0), 0),
   };
+}
+
+// Audiobook clues: a Speech/Audiobook genre, .m4b files, or an album that is mostly
+// 20-minute-plus tracks and runs 90+ minutes (long enough to rule out prog-rock epics).
+const BOOK_GENRE = /(audio ?books?|h[oö]rbuch|speech|spoken ?word|narrat)/i;
+function looksLikeBook(tracks) {
+  if (tracks.some((t) => BOOK_GENRE.test(t.genre || '') || /\.m4b$/i.test(t.fileName || ''))) return true;
+  const total = tracks.reduce((s, t) => s + (t.duration || 0), 0);
+  const long = tracks.filter((t) => (t.duration || 0) >= 1200).length;
+  return total >= 5400 && long >= tracks.length / 2;
 }
 
 // Search matches the full original artist text, so "Bowie" still finds "Queen/David Bowie".
 export function search(lib, query) {
   const q = norm(query);
-  if (!q) return { artists: [], albums: [], songs: [] };
+  if (!q) return { artists: [], albums: [], songs: [], books: [] };
   const words = q.split(' ');
   const hit = (text) => { const n = norm(text); return words.every((w) => n.includes(w)); };
   const artists = lib.artistList.filter((a) => hit(a.name)).slice(0, 20);
   const albums = lib.albumList.filter((a) => hit(`${a.title} ${a.artistName}`)).slice(0, 30);
+  const books = lib.bookList.filter((b) => hit(`${b.title} ${b.artistName}`)).slice(0, 20);
   const songs = [];
   for (const id of lib.songList) {
     const t = lib.tracks.get(id);
     if (hit(`${t.title} ${t.artist} ${t.album}`)) songs.push(id);
     if (songs.length >= 100) break;
   }
-  return { artists, albums, songs };
+  return { artists, albums, songs, books };
 }

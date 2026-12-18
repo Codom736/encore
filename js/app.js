@@ -3,24 +3,30 @@
 import * as db from './db.js';
 import { buildLibrary, search, sortLetter } from './library.js';
 import { importFiles, sourceKey } from './importer.js';
-import { Player } from './player.js';
+import { Player, getBookSpots, setBookSpot } from './player.js';
 import { icons } from './icons.js';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 
 // ---------- state ----------
 
 let lib = buildLibrary([]);
+let overrides = { albums: {} };
 const player = new Player(document.getElementById('audio'), () => lib);
 const TABS = [
-  { id: 'artists', label: 'Artists' },
-  { id: 'albums', label: 'Albums' },
-  { id: 'songs', label: 'Songs' },
-  { id: 'musicals', label: 'Musicals' },
-  { id: 'search', label: 'Search' },
+  { id: 'library', label: 'Library', root: 'home' },
+  { id: 'search', label: 'Search', root: 'search' },
 ];
-const stacks = Object.fromEntries(TABS.map((t) => [t.id, [{ view: t.id }]]));
-let tab = 'artists';
+// The Library home list, like the iPhone Music app.
+const SECTIONS = [
+  { view: 'artists', label: 'Artists', icon: 'artists' },
+  { view: 'albums', label: 'Albums', icon: 'albums' },
+  { view: 'songs', label: 'Songs', icon: 'songs' },
+  { view: 'musicals', label: 'Musicals & Soundtracks', icon: 'musicals' },
+  { view: 'books', label: 'Audiobooks', icon: 'book' },
+];
+const stacks = Object.fromEntries(TABS.map((t) => [t.id, [{ view: t.root }]]));
+let tab = 'library';
 let searchText = '';
 let cleanup = []; // functions to run when a page is replaced (scroll listeners etc.)
 
@@ -136,7 +142,10 @@ function render() {
 
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
 
-  const views = { artists: viewArtists, albums: viewAlbums, songs: viewSongs, musicals: viewMusicals, search: viewSearch, artist: viewArtist, album: viewAlbum, settings: viewSettings };
+  const views = {
+    home: viewHome, artists: viewArtists, albums: viewAlbums, songs: viewSongs, musicals: viewMusicals, books: viewBooks,
+    search: viewSearch, artist: viewArtist, album: viewAlbum, book: viewBook, settings: viewSettings,
+  };
   if (!lib.tracks.size && p.view !== 'settings') content.innerHTML = viewEmpty();
   else views[p.view](p);
   hydrateArt(content);
@@ -144,9 +153,11 @@ function render() {
 
 function titleOf(p) {
   if (p.view === 'artist') { const a = lib.artists.get(p.key); return a ? a.name : ''; }
-  if (p.view === 'album') { const a = lib.albums.get(p.key); return a ? a.title : ''; }
-  if (p.view === 'settings') return 'Library';
-  return (TABS.find((t) => t.id === p.view) || {}).label || '';
+  if (p.view === 'album' || p.view === 'book') { const a = lib.albums.get(p.key); return a ? a.title : ''; }
+  if (p.view === 'settings') return 'Settings';
+  if (p.view === 'home') return 'Library';
+  if (p.view === 'search') return 'Search';
+  return (SECTIONS.find((s) => s.view === p.view) || {}).label || '';
 }
 
 // ---------- list building blocks ----------
@@ -178,7 +189,7 @@ function albumCard(al, sub) {
   return `<div class="card" data-act="album" data-key="${esc(al.key)}">
     ${artTag(al.artId, 'card-art')}
     <div class="card-title">${esc(al.title)}</div>
-    <div class="card-sub">${esc(sub ?? al.artistName)}</div>
+    <div class="card-sub">${esc(sub ?? (al.show ? al.showKind : al.isBook ? `Audiobook · ${al.artistName}` : al.artistName))}</div>
   </div>`;
 }
 
@@ -250,6 +261,114 @@ function viewEmpty() {
   </div>`;
 }
 
+function viewHome() {
+  const counts = {
+    artists: lib.artistList.filter((a) => !a.kind).length, albums: lib.albumList.length,
+    songs: lib.songList.length, musicals: lib.showList.length, books: lib.bookList.length,
+  };
+  content.innerHTML = largeTitle('Library')
+    + `<div class="menu">${SECTIONS.map((s) => `<div class="row menu-row" data-act="open" data-view="${s.view}">
+        <span class="menu-icon">${icons[s.icon]}</span>
+        <div class="row-text"><div class="row-title">${s.label}</div></div>
+        <span class="menu-count">${counts[s.view].toLocaleString()}</span>
+        <span class="chev">${icons.back}</span>
+      </div>`).join('')}</div>`
+    + (lib.recentAlbums.length ? `<h2 class="section">Recently Added</h2><div class="grid">${lib.recentAlbums.map((al) => albumCard(al)).join('')}</div>` : '');
+}
+
+// ---------- audiobooks ----------
+
+function bookProgress(b) {
+  const spot = getBookSpots()[b.key];
+  const none = { state: 'new', done: 0, idx: 0, time: 0 };
+  if (!spot) return none;
+  if (spot.finished) return { state: 'finished', done: b.duration, idx: 0, time: 0 };
+  const idx = b.trackIds.indexOf(spot.trackId);
+  if (idx < 0) return none;
+  let done = spot.time;
+  for (let i = 0; i < idx; i++) done += lib.tracks.get(b.trackIds[i]).duration || 0;
+  return { state: 'progress', done, idx, time: spot.time };
+}
+
+function bookStatus(b, pr) {
+  if (pr.state === 'new') return 'Not started';
+  if (pr.state === 'finished') return 'Finished';
+  const pct = b.duration ? Math.min(99, Math.floor((pr.done / b.duration) * 100)) : 0;
+  return `${pct}% · ${fmtLong(Math.max(0, b.duration - pr.done))} left`;
+}
+
+const progressBar = (b, pr) => `<div class="mini-bar"><i style="width:${b.duration ? Math.min(100, (pr.done / b.duration) * 100) : 0}%"></i></div>`;
+
+function viewBooks() {
+  content.innerHTML = largeTitle('Audiobooks') + (lib.bookList.length
+    ? lib.bookList.map((b) => {
+      const pr = bookProgress(b);
+      return `<div class="row book-row" data-act="book" data-key="${esc(b.key)}">
+        ${artTag(b.artId, 'book-art')}
+        <div class="row-text">
+          <div class="row-title">${esc(b.title)}</div>
+          <div class="row-sub">${esc(b.artistName)}</div>
+          <div class="row-sub small">${esc(bookStatus(b, pr))}</div>
+          ${pr.state === 'progress' ? progressBar(b, pr) : ''}
+        </div>
+        <span class="chev">${icons.back}</span>
+      </div>`;
+    }).join('')
+    : `<p class="hint pad">No audiobooks yet. Encore recognizes books by an Audiobook or Speech genre tag, by .m4b files, or by albums made of very long tracks. For anything it misses, open the album and tap <b>Move to Audiobooks</b> at the bottom.</p>`);
+}
+
+function viewBook(p) {
+  const b = lib.albums.get(p.key);
+  if (!b) { back(); return; }
+  if (!b.isBook) { p.view = 'album'; viewAlbum(p); return; }
+  p.list = b.trackIds;
+  const pr = bookProgress(b);
+  const multi = b.trackIds.length > 1;
+  const label = pr.state === 'progress'
+    ? `Resume · ${multi ? `Part ${pr.idx + 1}, ` : ''}${fmtTime(pr.time)}`
+    : pr.state === 'finished' ? 'Listen again' : 'Start listening';
+  const rows = b.trackIds.map((id, i) => songRow(lib.tracks.get(id), i, { number: i + 1, sub: '' })).join('');
+  content.innerHTML = `
+    <div class="album-head">
+      <div class="zoomable" data-act="zoom-art" data-art="${b.artId || ''}">${artTag(b.artId, 'hero-sq')}</div>
+      <h1 class="album-title">${esc(b.title)}</h1>
+      <div class="album-artist static">${esc(b.artistName)}</div>
+      <div class="hint">Audiobook · ${fmtLong(b.duration)}</div>
+    </div>
+    <div class="book-progress">${progressBar(b, pr)}<div class="hint">${esc(bookStatus(b, pr))}</div></div>
+    <div class="play-buttons single"><button class="pill" data-act="book-resume">${icons.play}<span>${esc(label)}</span></button></div>
+    <h2 class="section">${multi ? 'Chapters' : 'Book'}</h2>
+    <div class="tracks">${rows}</div>
+    <div class="move-box">
+      ${pr.state !== 'new' ? '<button class="link-btn" data-act="book-reset">Start over from the beginning</button>' : ''}
+      <button class="link-btn" data-act="move-music" data-key="${esc(b.key)}">Not an audiobook? Move to Music</button>
+    </div>`;
+}
+
+function resumeBook(key) {
+  const b = lib.albums.get(key);
+  if (!b) return;
+  const pr = bookProgress(b);
+  if (pr.state === 'finished') setBookSpot(key, null);
+  if (pr.state === 'progress') player.playList(b.trackIds, pr.idx, { resumeAt: pr.time });
+  else player.playList(b.trackIds, 0);
+}
+
+// "Move to Audiobooks" / "Move to Music": remembered per album.
+async function setAlbumKind(key, kind) {
+  const al = lib.albums.get(key);
+  if (!al) return;
+  overrides.albums ||= {};
+  if ((kind === 'book') === al.autoBook) delete overrides.albums[key]; // back to the automatic choice
+  else overrides.albums[key] = kind;
+  await db.put('kv', overrides, 'overrides');
+  await reloadLibrary();
+  const stack = stacks[tab];
+  stack[stack.length - 1] = { view: kind === 'book' ? 'book' : 'album', key };
+  render();
+  toast(kind === 'book' ? `Moved "${al.title}" to Audiobooks.` : `Moved "${al.title}" to Music.`);
+}
+
 function viewArtists(p) {
   content.innerHTML = largeTitle('Artists', `<span class="count">${lib.artistList.length.toLocaleString()}</span>`) + '<div class="vlist" id="vl"></div>';
   p.list = null;
@@ -287,9 +406,10 @@ function viewSearch(p) {
     const r = search(lib, searchText);
     p.list = r.songs;
     if (!searchText.trim()) { results.innerHTML = ''; return; }
-    if (!r.artists.length && !r.albums.length && !r.songs.length) { results.innerHTML = `<p class="hint pad">No results for "${esc(searchText)}".</p>`; return; }
+    if (!r.artists.length && !r.albums.length && !r.songs.length && !r.books.length) { results.innerHTML = `<p class="hint pad">No results for "${esc(searchText)}".</p>`; return; }
     results.innerHTML = (r.artists.length ? `<h2 class="section">Artists</h2>${r.artists.map(artistRow).join('')}` : '')
       + (r.albums.length ? `<h2 class="section">Albums</h2><div class="hscroll">${r.albums.map((al) => albumCard(al)).join('')}</div>` : '')
+      + (r.books.length ? `<h2 class="section">Audiobooks</h2><div class="hscroll">${r.books.map((b) => albumCard(b)).join('')}</div>` : '')
       + (r.songs.length ? `<h2 class="section">Songs</h2>${r.songs.map((id, i) => songRow(lib.tracks.get(id), i)).join('')}` : '');
     hydrateArt(results);
   };
@@ -325,6 +445,7 @@ function viewArtist(p) {
 function viewAlbum(p) {
   const al = lib.albums.get(p.key);
   if (!al) { back(); return; }
+  if (al.isBook) { p.view = 'book'; viewBook(p); return; }
   p.list = al.trackIds;
   let lastDisc = null;
   const rows = al.trackIds.map((id, i) => {
@@ -344,7 +465,8 @@ function viewAlbum(p) {
     </div>
     ${playButtons()}
     <div class="tracks">${rows}</div>
-    <p class="hint pad">${plural(al.trackIds.length, 'song')}, ${fmtLong(al.duration)}</p>`;
+    <p class="hint pad">${plural(al.trackIds.length, 'song')}, ${fmtLong(al.duration)}</p>
+    <div class="move-box"><button class="link-btn" data-act="move-book" data-key="${esc(al.key)}">Is this an audiobook? Move to Audiobooks</button></div>`;
 }
 
 // ---------- settings / import ----------
@@ -352,12 +474,12 @@ function viewAlbum(p) {
 async function viewSettings() {
   const supportsFolder = 'webkitdirectory' in document.createElement('input');
   content.innerHTML = `
-    ${largeTitle('Library')}
+    ${largeTitle('Settings')}
     <div class="panel">
       <h2>Add music</h2>
       <p class="hint">Pick songs from your foobar2000 folder (<b>On My iPhone → foobar2000</b>). Encore keeps its own copy, so it plays with no signal.</p>
       <label class="big-btn">${icons.plus}<span>Choose songs</span>
-        <input type="file" id="pickFiles" multiple accept="audio/*,.mp3,.flac,.m4a,.aac,.wav" hidden></label>
+        <input type="file" id="pickFiles" multiple accept="audio/*,.mp3,.flac,.m4a,.m4b,.aac,.wav" hidden></label>
       ${supportsFolder ? `<label class="big-btn secondary">${icons.folder}<span>Choose a whole folder</span>
         <input type="file" id="pickFolder" webkitdirectory multiple hidden></label>` : ''}
       <h2>Sync new songs</h2>
@@ -366,12 +488,13 @@ async function viewSettings() {
     <div class="panel" id="libStats">
       <h2>Your library</h2>
       <div class="stat-grid">
-        <div><b>${lib.tracks.size.toLocaleString()}</b><span>songs</span></div>
-        <div><b>${lib.albums.size.toLocaleString()}</b><span>albums</span></div>
+        <div><b>${lib.songList.length.toLocaleString()}</b><span>songs</span></div>
+        <div><b>${lib.albumList.length.toLocaleString()}</b><span>albums</span></div>
         <div><b>${lib.artistList.filter((a) => !a.kind).length.toLocaleString()}</b><span>artists</span></div>
         <div><b>${lib.showList.length.toLocaleString()}</b><span>musicals &amp; soundtracks</span></div>
+        <div><b>${lib.bookList.length.toLocaleString()}</b><span>audiobooks</span></div>
       </div>
-      <p class="hint">${fmtLong(lib.totalDuration)} of music · ${fmtBytes(lib.totalBytes)}</p>
+      <p class="hint">${fmtLong(lib.totalDuration)} of music${lib.bookList.length ? ` · ${fmtLong(lib.bookDuration)} of audiobooks` : ''} · ${fmtBytes(lib.totalBytes)}</p>
       <p class="hint" id="storageLine">Checking storage…</p>
     </div>
     <div class="panel">
@@ -464,9 +587,10 @@ async function wipeLibrary() {
 
 async function reloadLibrary() {
   const all = await db.getAll('tracks');
-  lib = buildLibrary(all);
+  overrides = (await db.get('kv', 'overrides')) || { albums: {} };
+  lib = buildLibrary(all, overrides);
   for (const id of TABS.map((t) => t.id)) {
-    stacks[id] = stacks[id].filter((p) => (p.view !== 'artist' || lib.artists.has(p.key)) && (p.view !== 'album' || lib.albums.has(p.key)));
+    stacks[id] = stacks[id].filter((p) => (p.view !== 'artist' || lib.artists.has(p.key)) && ((p.view !== 'album' && p.view !== 'book') || lib.albums.has(p.key)));
   }
   render();
   renderPlayer();
@@ -494,8 +618,9 @@ function renderPlayer() {
   $('#npTitle').textContent = t.title;
   $('#npArtist').textContent = t.artist;
   $('#npArtist').dataset.key = t.artistKey;
-  $('#npAlbum').textContent = [t.album, t.year].filter(Boolean).join(' · ');
+  $('#npAlbum').textContent = t.isBook ? (lib.albums.get(t.albumKey) || {}).title || '' : [t.album, t.year].filter(Boolean).join(' · ');
   $('#npAlbum').dataset.key = t.albumKey;
+  np.classList.toggle('book', !!t.isBook); // books: 15-second skip buttons instead of shuffle/repeat
   renderPlayState();
   renderModes();
   if (npArtFor !== t.art) loadNowPlayingArt(t.art);
@@ -734,6 +859,12 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'album': goTo({ view: 'album', key: el.dataset.key }); break;
+    case 'open': push({ view: el.dataset.view }); break;
+    case 'book': goTo({ view: 'book', key: el.dataset.key }); break;
+    case 'book-resume': resumeBook(page().key); break;
+    case 'book-reset': setBookSpot(page().key, null); render(); break;
+    case 'move-book': setAlbumKind(el.dataset.key, 'book'); break;
+    case 'move-music': setAlbumKind(el.dataset.key, 'music'); break;
     case 'play': player.playList(list, +el.dataset.i); break;
     case 'play-all': player.playList(list, 0); break;
     case 'shuffle-all': player.playList(list, -1, { shuffle: true }); break;
@@ -763,6 +894,8 @@ $('#npNext').addEventListener('click', () => player.next());
 $('#npPrev').addEventListener('click', () => player.prev());
 $('#npShuffle').addEventListener('click', () => player.toggleShuffle());
 $('#npRepeat').addEventListener('click', () => player.cycleRepeat());
+$('#npBack').addEventListener('click', () => player.skip(-15));
+$('#npFwd').addEventListener('click', () => player.skip(15));
 $('#npArt').addEventListener('click', () => openZoom(player.current?.art));
 $('#npAlbum').addEventListener('click', (e) => { const k = e.currentTarget.dataset.key; if (k) { closeNowPlaying(); goTo({ view: 'album', key: k }); } });
 $('#zoomClose').addEventListener('click', closeZoom);
@@ -824,6 +957,8 @@ async function start() {
   $('#npPrev').innerHTML = icons.prev;
   $('#npNext').innerHTML = icons.next;
   $('#npShuffle').innerHTML = icons.shuffle;
+  $('#npBack').innerHTML = icons.back15;
+  $('#npFwd').innerHTML = icons.fwd15;
   $('#zoomClose').innerHTML = icons.close;
   bindSheetDrag();
   bindZoomGestures();

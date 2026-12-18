@@ -45,7 +45,7 @@ export class Player extends EventTarget {
 
   // ---------- starting playback ----------
 
-  playList(ids, startIndex = 0, { shuffle = false } = {}) {
+  playList(ids, startIndex = 0, { shuffle = false, resumeAt = 0 } = {}) {
     if (!ids.length) return;
     this.original = ids.slice();
     this.shuffle = shuffle;
@@ -58,12 +58,14 @@ export class Player extends EventTarget {
       this.queue = ids.slice();
       this.index = Math.max(0, startIndex);
     }
-    this.load(true);
+    this.load(true, resumeAt);
   }
 
   async load(autoplay, resumeAt = 0) {
     const track = this.current;
+    this.saveBookSpot();
     this.finishListen();
+    this.loaded = null;
     if (!track) { this.emit('change'); return; }
     const token = ++this.loadToken;
     this.emit('change');
@@ -73,7 +75,9 @@ export class Player extends EventTarget {
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
     this.objectUrl = URL.createObjectURL(blob);
     this.audio.src = this.objectUrl;
-    this.listen = { trackId: track.id, ms: 0, counted: false, lastTime: resumeAt, pendingMs: 0 };
+    this.loaded = track;
+    this.listen = { trackId: track.id, isBook: !!track.isBook, ms: 0, counted: false, lastTime: resumeAt, pendingMs: 0 };
+    if ('mediaSession' in navigator) this.applyMediaHandlers();
     if (resumeAt) {
       const seek = () => { this.audio.currentTime = resumeAt; };
       this.audio.addEventListener('loadedmetadata', seek, { once: true });
@@ -193,26 +197,31 @@ export class Player extends EventTarget {
     a.addEventListener('ended', () => {
       if (a.src === SILENCE) return;
       this.finishListen();
+      const t = this.loaded;
+      if (t && t.isBook && this.index === this.queue.length - 1) { // finished the whole book
+        setBookSpot(t.albumKey, { trackId: t.id, time: 0, finished: true });
+        this.loaded = null;
+      }
       if (this.repeat === 'one') { a.currentTime = 0; a.play().catch(() => {}); return; }
       this.next(true);
     });
     const setState = (s) => { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = s; };
     a.addEventListener('play', () => { setState('playing'); this.emit('state'); });
-    a.addEventListener('pause', () => { setState('paused'); this.save(); this.flushListen(); this.emit('state'); });
+    a.addEventListener('pause', () => { setState('paused'); this.save(); this.saveBookSpot(); this.flushListen(); this.emit('state'); });
     a.addEventListener('loadedmetadata', () => this.fixDuration());
     let lastSave = 0;
     a.addEventListener('timeupdate', () => {
       this.trackListening();
       this.emit('time');
       const now = Date.now();
-      if (now - lastSave > 5000) { lastSave = now; this.save(); this.updatePosition(); }
+      if (now - lastSave > 5000) { lastSave = now; this.save(); this.saveBookSpot(); this.updatePosition(); }
     });
     a.addEventListener('error', () => {
       if (!this.objectUrl || a.src === SILENCE) return;
       console.warn('Could not play', this.current && this.current.fileName);
       this.emit('error');
     });
-    const flush = () => { this.save(); this.flushListen(); };
+    const flush = () => { this.save(); this.saveBookSpot(); this.flushListen(); };
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
     window.addEventListener('pagehide', flush);
   }
@@ -223,8 +232,24 @@ export class Player extends EventTarget {
     const d = this.audio.duration;
     if (!t || !Number.isFinite(d) || Math.abs((t.duration || 0) - d) < 1.5) return;
     t.duration = d;
-    const { primary, owner, albumKey, art, artistKey, ...stored } = t;
+    const { primary, owner, albumKey, art, artistKey, isBook, ...stored } = t;
     db.put('tracks', stored).catch(() => {});
+  }
+
+  // ---------- audiobooks: each book remembers its own spot ----------
+
+  saveBookSpot() {
+    const t = this.loaded;
+    if (!t || !t.isBook || this.audio.src === SILENCE || this.audio.ended) return;
+    const time = this.audio.currentTime || 0;
+    if (time < 1 && this.index === 0) return; // don't overwrite a saved spot with "start"
+    setBookSpot(t.albumKey, { trackId: t.id, time, finished: false });
+  }
+
+  skip(seconds) {
+    if (!this.current) return;
+    this.seek((this.audio.currentTime || 0) + seconds);
+    this.updatePosition();
   }
 
   // ---------- listening history (used by the Stats page in a later phase) ----------
@@ -242,7 +267,7 @@ export class Player extends EventTarget {
     const need = Math.min(30000, ((t && t.duration) || 60) * 500);
     if (!L.counted && L.ms >= need && t) {
       L.counted = true;
-      db.put('plays', { trackId: t.id, ts: Date.now(), title: t.title, artist: t.artist, album: t.album, artistKey: t.artistKey }).catch(() => {});
+      db.put('plays', { trackId: t.id, ts: Date.now(), title: t.title, artist: t.artist, album: t.album, artistKey: t.artistKey, book: !!t.isBook }).catch(() => {});
     }
     if (L.pendingMs > 15000) this.flushListen();
   }
@@ -252,16 +277,18 @@ export class Player extends EventTarget {
     if (L.pendingMs < 1000) return;
     const ms = Math.round(L.pendingMs);
     L.pendingMs = 0;
-    db.addToCounter('listen:' + dayKey(new Date()), ms).catch(() => {});
+    // Book listening is counted separately so it doesn't land in the music stats.
+    db.addToCounter((L.isBook ? 'listen-book:' : 'listen:') + dayKey(new Date()), ms).catch(() => {});
   }
 
   finishListen() { this.flushListen(); }
 
   // ---------- lock screen, Control Center, car and headphone buttons ----------
 
-  // iOS shows "skip 10 seconds" buttons on the lock screen unless it's clearly told this is a
-  // playlist. So: switch the 10-second skips off explicitly, register previous/next track, and
-  // re-apply all of it each time a song starts playing (iOS reads them when playback begins).
+  // Music: previous/next track buttons. iOS shows "skip seconds" buttons unless clearly told
+  // otherwise, so the seek-skip handlers are switched off explicitly and everything is
+  // re-applied each time playback starts (iOS reads them then).
+  // Audiobooks: the opposite — skip back/forward 15 seconds instead of changing chapter.
   bindMediaSession() {
     if (!('mediaSession' in navigator)) return;
     this.applyMediaHandlers();
@@ -271,13 +298,21 @@ export class Player extends EventTarget {
   applyMediaHandlers() {
     const ms = navigator.mediaSession;
     const set = (action, fn) => { try { ms.setActionHandler(action, fn); } catch { /* unsupported action */ } };
-    set('seekforward', null);
-    set('seekbackward', null);
+    const book = !!(this.current && this.current.isBook);
     set('play', () => this.play());
     set('pause', () => this.pause());
-    set('previoustrack', () => this.prev());
-    set('nexttrack', () => this.next());
     set('seekto', (e) => { this.seek(e.seekTime); this.updatePosition(); });
+    if (book) {
+      set('previoustrack', null);
+      set('nexttrack', null);
+      set('seekbackward', (e) => this.skip(-(e.seekOffset || 15)));
+      set('seekforward', (e) => this.skip(e.seekOffset || 15));
+    } else {
+      set('seekforward', null);
+      set('seekbackward', null);
+      set('previoustrack', () => this.prev());
+      set('nexttrack', () => this.next());
+    }
   }
 
   async updateMediaSession() {
@@ -303,6 +338,18 @@ export class Player extends EventTarget {
       navigator.mediaSession.setPositionState({ duration: a.duration, position: Math.min(a.currentTime, a.duration), playbackRate: 1 });
     } catch { /* ignore */ }
   }
+}
+
+// Saved spot per audiobook: { trackId, time, finished, at }
+const BOOKS_KEY = 'encore.books';
+export function getBookSpots() {
+  try { return JSON.parse(localStorage.getItem(BOOKS_KEY) || '{}'); } catch { return {}; }
+}
+export function setBookSpot(bookKey, spot) {
+  const all = getBookSpots();
+  if (spot === null) delete all[bookKey];
+  else all[bookKey] = { ...spot, at: Date.now() };
+  try { localStorage.setItem(BOOKS_KEY, JSON.stringify(all)); } catch { /* not critical */ }
 }
 
 function shuffled(arr) {

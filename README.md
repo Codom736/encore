@@ -22,6 +22,13 @@ Songs already imported are skipped and only the new ones are copied.
 - Tap album art to zoom: pinch, drag, double-tap
 - Remembers what was playing; logs plays for the future Stats page
 
+## 1.1
+- A Library home list (Artists, Albums, Songs, Musicals & Soundtracks, Audiobooks) plus Recently Added
+- Audiobooks: detected from an Audiobook/Speech genre, .m4b files, or albums of very long tracks,
+  with a "Move to Audiobooks / Music" button for anything it gets wrong
+- Each book remembers its own spot; lock screen and Now Playing show 15-second skips for books
+- Books stay out of Artists, Albums, Songs, shuffle and the music listening totals
+
 ## Coming next
 2. Play Next / Play Last and an Up Next list
 3. Stats and a yearly Wrapped

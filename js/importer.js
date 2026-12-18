@@ -5,9 +5,9 @@
 import { readTags } from './tags.js';
 import * as db from './db.js';
 
-const AUDIO_EXT = /\.(mp3|flac|m4a|mp4|aac|wav)$/i;
+const AUDIO_EXT = /\.(mp3|flac|m4a|m4b|mp4|aac|wav)$/i;
 const IMAGE_EXT = /\.(jpe?g|png|webp)$/i;
-const MIME = { mp3: 'audio/mpeg', flac: 'audio/flac', m4a: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav' };
+const MIME = { mp3: 'audio/mpeg', flac: 'audio/flac', m4a: 'audio/mp4', m4b: 'audio/mp4', mp4: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav' };
 
 export const sourceKey = (name, size) => `${name.toLowerCase()}|${size}`;
 
