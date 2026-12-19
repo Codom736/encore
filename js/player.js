@@ -102,19 +102,28 @@ export class Player extends EventTarget {
     if (!track) { this.emit('change'); return; }
     const token = ++this.loadToken;
     this.emit('change');
-    const blob = await db.get('audio', track.id);
+    const stored = await db.get('audio', track.id);
     if (token !== this.loadToken) return; // another song was picked meanwhile
-    if (!blob) { console.warn('Missing audio for', track.title); this.next(); return; }
+    if (!stored) { console.warn('Missing audio for', track.title); this.next(); return; }
+    // On iPhone, a song played straight from storage can act like a radio stream: it plays,
+    // but reports no position and ignores jumps. Copying the one playing song into memory
+    // gives iOS an ordinary, fully seekable file.
+    const mode = loadMode();
+    let src = stored;
+    const type = stored.type || track.mime || 'audio/mpeg';
+    if (mode === 'memory') {
+      const bytes = await stored.arrayBuffer();
+      if (token !== this.loadToken) return;
+      src = new Blob([bytes], { type });
+    } else if (!stored.type) src = new Blob([stored], { type });
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
-    this.objectUrl = URL.createObjectURL(blob);
+    this.objectUrl = URL.createObjectURL(src);
+    this.loadInfo = { mode, type: src.type, size: src.size };
     this.audio.src = this.objectUrl;
     this.loaded = track;
     this.listen = { trackId: track.id, isBook: !!track.isBook, ms: 0, counted: false, lastTime: resumeAt, pendingMs: 0 };
     if ('mediaSession' in navigator) this.applyMediaHandlers();
-    if (resumeAt) {
-      const seek = () => { this.audio.currentTime = resumeAt; };
-      this.audio.addEventListener('loadedmetadata', seek, { once: true });
-    }
+    if (resumeAt) this.seek(resumeAt);
     this.updateMediaSession();
     if (autoplay) this.audio.play().catch((err) => { console.warn('Play was blocked', err); this.emit('state'); });
     this.save();
@@ -181,10 +190,20 @@ export class Player extends EventTarget {
     } else restart();
   }
 
+  // Jump to a time. If the song isn't ready to jump yet, do it as soon as it is.
   seek(seconds) {
     if (!Number.isFinite(seconds)) return;
-    this.audio.currentTime = Math.max(0, Math.min(seconds, this.audio.duration || seconds));
-    this.listen.lastTime = this.audio.currentTime;
+    const a = this.audio;
+    const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : null;
+    const target = Math.max(0, dur ? Math.min(seconds, dur - 0.2) : seconds);
+    const info = { target, from: a.currentTime || 0, result: null, error: null, waited: false };
+    this.lastSeek = info;
+    const apply = () => {
+      try { a.currentTime = target; } catch (err) { info.error = err.message || String(err); }
+    };
+    if (a.readyState >= 1) apply();
+    else { info.waited = true; a.addEventListener('loadedmetadata', apply, { once: true }); }
+    this.listen.lastTime = target;
   }
 
   skip(seconds) {
@@ -326,9 +345,12 @@ export class Player extends EventTarget {
     a.addEventListener('play', () => { setState('playing'); this.emit('state'); });
     a.addEventListener('pause', () => { setState('paused'); this.save(); this.saveBookSpot(); this.flushListen(); this.emit('state'); });
     a.addEventListener('loadedmetadata', () => this.fixDuration());
+    a.addEventListener('seeked', () => { if (this.lastSeek) this.lastSeek.result = a.currentTime; });
+    this.timeUpdates = 0;
     let lastSave = 0;
     a.addEventListener('timeupdate', () => {
-      this.trackListening();
+      this.timeUpdates++;
+      try { this.trackListening(); } catch (err) { console.warn('Listening history', err); }
       this.emit('time');
       const now = Date.now();
       if (now - lastSave > 5000) { lastSave = now; this.save(); this.saveBookSpot(); this.updatePosition(); }
@@ -450,6 +472,12 @@ export class Player extends EventTarget {
     } catch { /* ignore */ }
   }
 }
+
+// How the playing song is handed to the audio player: 'memory' (a copy in memory, default on
+// iPhone) or 'stored' (straight from storage, default elsewhere). Switchable in Settings.
+const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+export function loadMode() { return localStorage.getItem('encore.loadMode') || (IS_IOS ? 'memory' : 'stored'); }
+export function setLoadMode(m) { localStorage.setItem('encore.loadMode', m); }
 
 // The track as saved in the database, without the fields the library adds when it loads.
 export function storedTrack(t) {

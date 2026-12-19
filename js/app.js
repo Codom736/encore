@@ -3,14 +3,14 @@
 import * as db from './db.js';
 import { buildLibrary, search, sortLetter } from './library.js';
 import { importFiles, sourceKey } from './importer.js';
-import { Player, getBookSpots, setBookSpot } from './player.js';
+import { Player, getBookSpots, setBookSpot, loadMode, setLoadMode } from './player.js';
 import { icons } from './icons.js';
 import * as pl from './playlists.js';
 import { makeBackup, restoreBackup } from './backup.js';
 import { PERIODS, loadHistory, computeStats, libraryStats, wrappedYears, computeWrapped } from './stats.js';
 import * as ly from './lyrics.js';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 
 // ---------- state ----------
 
@@ -887,6 +887,15 @@ async function viewSettings() {
       <button class="big-btn danger" data-act="wipe">${icons.trash}<span>Delete all music from Encore</span></button>
     </div>
     <div class="panel">
+      <h2>Playback check</h2>
+      <p class="hint">Start a song, then come here. These numbers update live; a screenshot helps Claude fix playback problems.</p>
+      <pre class="diag" id="playDiag">…</pre>
+      <div class="diag-buttons">
+        <button class="pill" data-act="diag-jump">Jump ahead 30 s</button>
+        <button class="pill" data-act="diag-mode">Switch loading mode</button>
+      </div>
+    </div>
+    <div class="panel">
       <h2>Screen check</h2>
       <p class="hint">If Encore doesn't fit your screen right, send Claude these numbers (a screenshot of this box is perfect).</p>
       <pre class="diag">${esc(screenReport())}</pre>
@@ -908,6 +917,11 @@ async function viewSettings() {
     });
   }
   updateStorageLine();
+  const diag = $('#playDiag');
+  const tick = () => { if (diag.isConnected) diag.textContent = playbackReport(); };
+  tick();
+  const timer = setInterval(tick, 500);
+  cleanup.push(() => clearInterval(timer));
   ly.missingMap().then((m) => {
     const n = lib.songList.filter((id) => id in m).length;
     const el = $('#lyricsMissingLine');
@@ -971,6 +985,25 @@ async function restoreFromFile(file) {
   } catch (err) {
     alert(err.message || String(err));
   }
+}
+
+// Live readings from the audio player, for fixing playback problems.
+function playbackReport() {
+  const a = player.audio;
+  const t = player.current;
+  const ranges = (r) => { const out = []; for (let i = 0; i < r.length; i++) out.push(`${r.start(i).toFixed(1)}–${r.end(i).toFixed(1)}`); return out.join(', ') || 'none'; };
+  const s = player.lastSeek;
+  const info = player.loadInfo || {};
+  return [
+    `song: ${t ? t.title : 'nothing loaded'}`,
+    `mode: ${info.mode || loadMode()} · ${info.type || '?'} · ${info.size ? fmtBytes(info.size) : '?'}`,
+    `state: ${a.paused ? 'paused' : 'playing'} · ready ${a.readyState} · network ${a.networkState}${a.error ? ` · error ${a.error.code}` : ''}`,
+    `position: ${(a.currentTime || 0).toFixed(1)} of ${Number.isFinite(a.duration) ? a.duration.toFixed(1) : String(a.duration)}`,
+    `seekable: ${ranges(a.seekable)} · buffered: ${ranges(a.buffered)}`,
+    `time updates: ${player.timeUpdates}`,
+    `last jump: ${s ? `${s.from.toFixed(1)} → ${s.target.toFixed(1)} = ${s.result === null ? (s.error ? 'error: ' + s.error : 'no result') : s.result.toFixed(1)}${s.waited ? ' (waited)' : ''}` : 'none yet'}`,
+    `lyrics: ${lyricsLines ? `${lyricsLines.length} lines, on line ${lyricsActive + 1}` : 'not open or not synced'}`,
+  ].join('\n');
 }
 
 // Measurements for fixing how the app fits the iPhone screen.
@@ -1877,6 +1910,13 @@ document.addEventListener('click', (e) => {
     case 'q-jump': if (el.closest('#content')) player.playList(list, +el.dataset.i, { label }); break; // editable playlist rows
     case 'backup-save': saveBackup(); break;
     case 'lyrics-all': getAllLyrics(); break;
+    case 'diag-jump': if (player.current) player.seek((player.audio.currentTime || 0) + 30); break;
+    case 'diag-mode': {
+      setLoadMode(loadMode() === 'memory' ? 'stored' : 'memory');
+      if (player.current) player.load(!player.audio.paused, player.audio.currentTime || 0); // reload the song the new way
+      toast(`Loading mode: ${loadMode() === 'memory' ? 'copy in memory' : 'straight from storage'}.`);
+      break;
+    }
     case 'lyrics-retry': ly.clearMissing().then(() => { render(); getAllLyrics(); }); break;
     case 'stat-period': page().period = el.dataset.period; page().restore = content.scrollTop; render(); break;
     case 'see-all': push({ view: 'statlist', type: el.dataset.type, period: page().period }); break;
@@ -1940,6 +1980,12 @@ seek.addEventListener('change', () => { player.seek(+seek.value); scrubbing = fa
 
 player.addEventListener('change', () => { renderPlayer(); renderUpNext(); updateLyricsButton(); renderLyrics(); });
 player.addEventListener('time', () => syncLyrics());
+// Backup clock: while Now Playing or lyrics are open, refresh the bar and lyrics 4× a second
+// even if iOS is slow to report time changes.
+setInterval(() => {
+  if (!player.current || player.audio.paused) return;
+  if (np.classList.contains('open') || lyricsEl.classList.contains('open')) { renderTime(); syncLyrics(); }
+}, 250);
 player.addEventListener('state', () => { const b = lyricsEl.querySelector('[data-ly="play"]'); if (b) b.innerHTML = player.playing ? icons.pause : icons.play; });
 player.addEventListener('queue', renderUpNext);
 player.addEventListener('state', () => { renderPlayState(); renderModes(); });
