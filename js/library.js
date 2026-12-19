@@ -65,6 +65,24 @@ function mostCommon(values) {
   return best;
 }
 
+// Album keys for songs with no album tag start with this. Real titles are lowercased in keys,
+// so the capitals can't clash with one. (Through 1.7 this was a null character, which HTML
+// replaces when it's put in a data-key, so tapping "Unknown Album" found nothing.)
+const NO_ALBUM = 'NO-ALBUM:';
+
+// Moves choices saved under the old null-character keys to the new ones. True if any changed.
+export function fixOldAlbumKeys(map) {
+  let changed = false;
+  for (const k of Object.keys(map || {})) {
+    if (!k.startsWith('al:\u0000')) continue;
+    const now = k.replace('\u0000', NO_ALBUM);
+    if (!(now in map)) map[now] = map[k];
+    delete map[k];
+    changed = true;
+  }
+  return changed;
+}
+
 // overrides.albums[albumKey] = 'book' | 'music' — the user's "Move to Audiobooks / Music" choices.
 export function buildLibrary(trackList, overrides = {}) {
   const tracks = new Map();
@@ -78,14 +96,14 @@ export function buildLibrary(trackList, overrides = {}) {
   //    (so Queen's "Greatest Hits" and ABBA's "Greatest Hits" stay apart).
   const byTitle = new Map();
   for (const t of trackList) {
-    const k = norm(t.album) || '\u0000' + norm(t.primary);
+    const k = norm(t.album) || NO_ALBUM + norm(t.primary);
     if (!byTitle.has(k)) byTitle.set(k, []);
     byTitle.get(k).push(t);
   }
 
   const albums = new Map();
   for (const [titleKey, list] of byTitle) {
-    const hasTitle = !titleKey.startsWith('\u0000');
+    const hasTitle = !titleKey.startsWith(NO_ALBUM);
     const autoShow = hasTitle && list.some((t) => SHOW_TEXT.test(t.album) || SHOW_TEXT.test(t.albumArtist || '') || SHOW_GENRE.test(t.genre || ''));
     const showChoice = (overrides.shows || {})[titleKey]; // your "Mark as musical" choice wins
     const isShow = hasTitle && (showChoice !== undefined ? !!showChoice : autoShow);
@@ -111,6 +129,7 @@ export function buildLibrary(trackList, overrides = {}) {
       const album = {
         key,
         titleKey, autoShow,
+        untitled: !hasTitle, // its songs have no album tag
         isBook,
         autoBook: looksLikeBook(g),
         title: hasTitle ? g[0].album : isBook ? g[0].title : 'Unknown Album',

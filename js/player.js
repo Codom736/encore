@@ -556,11 +556,14 @@ const BOOKS_KEY = 'encore.books';
 export function getBookSpots() {
   try { return JSON.parse(localStorage.getItem(BOOKS_KEY) || '{}'); } catch { return {}; }
 }
+export function saveBookSpots(all) {
+  try { localStorage.setItem(BOOKS_KEY, JSON.stringify(all)); } catch { /* not critical */ }
+}
 export function setBookSpot(bookKey, spot) {
   const all = getBookSpots();
   if (spot === null) delete all[bookKey];
   else all[bookKey] = { ...spot, at: Date.now() };
-  try { localStorage.setItem(BOOKS_KEY, JSON.stringify(all)); } catch { /* not critical */ }
+  saveBookSpots(all);
 }
 
 function shuffled(arr) {

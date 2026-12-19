@@ -1,17 +1,17 @@
 // app.js — Encore's screens: tabs, library pages, mini player, Now Playing, art zoom, import.
 
 import * as db from './db.js';
-import { buildLibrary, search, sortLetter, mergedKey } from './library.js';
+import { buildLibrary, search, sortLetter, mergedKey, fixOldAlbumKeys } from './library.js';
 import { importFiles, sourceKey, saveImageFile } from './importer.js';
 import * as aw from './artwork.js';
-import { Player, getBookSpots, setBookSpot, loadMode, setLoadMode } from './player.js';
+import { Player, getBookSpots, setBookSpot, saveBookSpots, loadMode, setLoadMode } from './player.js';
 import { icons } from './icons.js';
 import * as pl from './playlists.js';
 import { makeBackup, restoreBackup } from './backup.js';
 import { PERIODS, loadHistory, computeStats, libraryStats, wrappedYears, computeWrapped } from './stats.js';
 import * as ly from './lyrics.js';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.7.1';
 
 // ---------- state ----------
 
@@ -902,7 +902,7 @@ function viewAlbum(p) {
     <div class="move-box">
       <button class="link-btn" data-act="get-art" data-key="${esc(al.key)}">${al.artId ? 'Change album artwork' : 'No cover? Get album artwork'}</button>
       <button class="link-btn" data-act="edit-album" data-key="${esc(al.key)}">Edit album details</button>
-      <button class="link-btn" data-act="toggle-musical" data-key="${esc(al.key)}">${al.show ? 'Not a musical? Move back to its artists' : 'Is this a musical or soundtrack? Mark as musical'}</button>
+      ${al.untitled ? '' : `<button class="link-btn" data-act="toggle-musical" data-key="${esc(al.key)}">${al.show ? 'Not a musical? Move back to its artists' : 'Is this a musical or soundtrack? Mark as musical'}</button>`}
       <button class="link-btn" data-act="move-book" data-key="${esc(al.key)}">Is this an audiobook? Move to Audiobooks</button>
     </div>`;
 }
@@ -1185,6 +1185,9 @@ async function wipeLibrary() {
 async function reloadLibrary() {
   const all = await db.getAll('tracks');
   overrides = (await db.get('kv', 'overrides')) || { albums: {} };
+  if (fixOldAlbumKeys(overrides.albums)) await db.put('kv', overrides, 'overrides');
+  const spots = getBookSpots();
+  if (fixOldAlbumKeys(spots)) saveBookSpots(spots);
   deletedKeys = (await db.get('kv', 'deletedKeys')) || [];
   await pl.loadPlaylists();
   // Your "Edit song details" changes, matched by file so they survive a re-import.
@@ -1512,7 +1515,7 @@ function openMenu(type, key, extra = {}) {
     if (ar && !(ar.kind && ar.albumKeys.length === 1)) add('artist', ar.kind ? 'musicals' : 'artists', ar.kind ? 'Go to Show' : 'Go to Artist', () => openArtist(ar.key));
     add('art', 'album', al.artId ? 'Change Album Artwork' : 'Get Album Artwork', () => pickArtwork(al.key));
     add('editalbum', 'edit', 'Edit Album Details', () => editAlbum(al.key));
-    add('musical', 'musicals', al.show ? 'Not a Musical' : 'Mark as Musical', () => toggleMusical(al.key));
+    if (!al.untitled) add('musical', 'musicals', al.show ? 'Not a Musical' : 'Mark as Musical', () => toggleMusical(al.key));
     add('del', 'trash', 'Delete Album from Encore', () => deleteFromEncore(ids, `the album "${al.title}"`), 'danger');
   } else if (type === 'artist') {
     const a = lib.artists.get(key);
@@ -2001,6 +2004,7 @@ function pickArtwork(key, term) {
   const al = lib.albums.get(key);
   if (!al) return;
   artPickFor = key;
+  if (!term && al.untitled) term = `${al.artistName} ${lib.tracks.get(al.trackIds[0]).title}`; // no album name to look up
   const changed = al.trackIds.some((id) => (lib.tracks.get(id) || {}).fileArtId !== undefined);
   let results = [];
   openSheet(`
@@ -2075,7 +2079,7 @@ async function getAllArtwork() {
   if (lyricsJob && lyricsJob.running) { alert('Lyrics are still downloading. Try again when they finish.'); return; }
   if (!navigator.onLine) { alert("You're offline. Connect to the internet (Wi-Fi is best) and try again."); return; }
   const missing = (await db.get('kv', 'artMissing')) || {};
-  const todo = lib.albumList.filter((al) => !al.artId && !(al.key in missing));
+  const todo = lib.albumList.filter((al) => !al.artId && !al.untitled && !(al.key in missing));
   if (!todo.length) {
     alert(lib.albumList.some((al) => !al.artId) ? "Every album without a cover has already been checked. Albums that weren't found can be tried again from Settings, or pick a cover on the album's page." : 'Every album already has artwork.');
     return;
@@ -2207,7 +2211,7 @@ function editAlbum(key) {
   openSheet(`
     <div class="sheet-title">Edit album details</div>
     <div class="sheet-group ed-form">
-      ${field('album', 'Album', al.title)}${field('albumArtist', 'Album artist', first.albumArtist || al.artistName)}
+      ${field('album', 'Album', al.untitled ? '' : al.title)}${field('albumArtist', 'Album artist', first.albumArtist || al.artistName)}
       <div class="ed-row">${field('year', 'Year', al.year)}${field('genre', 'Genre', al.genre)}</div>
       <p class="hint ed-note">Applies to all ${plural(al.trackIds.length, 'song')}. Your foobar files aren't touched.</p>
     </div>

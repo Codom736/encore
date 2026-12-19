@@ -69,6 +69,7 @@ Songs already imported are skipped and only the new ones are copied.
 - Settings → Get all missing artwork: fills in every album without a cover, about 3 s per album
 - Picked covers are remembered per file (overrides.art / artUrls) and re-downloaded after a restore;
   undo in Settings → Your library fixes
+- 1.7.1: "Unknown Album" (songs with no album tag) opens and plays again; name it with Edit album details
 
 ## Testing on the PC
 `powershell -ExecutionPolicy Bypass -File tools\serve.ps1`, then open http://localhost:8123/.
