@@ -21,7 +21,12 @@ export async function makeBackup(lib) {
   let books = {};
   try { books = JSON.parse(localStorage.getItem(BOOKS_KEY) || '{}'); } catch { /* none */ }
   for (const spot of Object.values(books)) spot.src = idToSrc.get(spot.trackId) || spot.src || null;
+  // Lyrics you typed or pasted yourself (downloaded ones can simply be fetched again).
+  const pastedLyrics = (await db.entries('lyrics'))
+    .filter(([id, rec]) => rec && rec.source === 'pasted' && idToSrc.has(id))
+    .map(([id, rec]) => ({ src: idToSrc.get(id), text: rec.text || '', synced: rec.synced || '' }));
   return {
+    pastedLyrics,
     app: 'Encore', format: 1, savedAt: new Date().toISOString(),
     playlists, plays, counters, books,
     overrides: kv.get('overrides') || { albums: {} },
@@ -81,6 +86,11 @@ export async function restoreBackup(data, lib) {
     if (!books[key] || (books[key].at || 0) < (spot.at || 0)) { books[key] = { ...spot, trackId: id || spot.trackId }; report.books++; }
   }
   localStorage.setItem(BOOKS_KEY, JSON.stringify(books));
+
+  for (const l of data.pastedLyrics || []) {
+    const id = srcToId.get(l.src);
+    if (id && !(await db.get('lyrics', id))) await db.put('lyrics', { text: l.text, synced: l.synced, source: 'pasted', at: Date.now() }, id);
+  }
 
   // Audiobooks/Music moves and the deleted-songs list.
   const overrides = (await db.get('kv', 'overrides')) || { albums: {} };

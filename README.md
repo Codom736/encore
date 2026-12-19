@@ -44,8 +44,15 @@ Songs already imported are skipped and only the new ones are copied.
 - Wrapped: "Your year so far" anytime, plus past years; tap through the cards
 - Backup & Restore in Settings (playlists, history, audiobook spots, choices; not the music)
 
+## 1.4 (Phase 4)
+- Lyrics button in Now Playing (bottom left): big lines that light up and scroll with the
+  song; tap a line to jump there. Plain lyrics show as a page.
+- Find lyrics (from LRCLIB, saved for offline) or paste your own; lyrics inside the song file
+  are used automatically. Search again / Edit / Remove for wrong lyrics.
+- Settings → Get all lyrics looks up the whole library in the background, skipping songs
+  already checked; pasted lyrics are included in backups.
+
 ## Coming next
-4. Lyrics (downloaded on Wi-Fi, shown offline)
 5. Polish, a fix-the-tags screen, and stats backup
 
 ## Testing on the PC

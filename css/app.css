@@ -409,6 +409,44 @@ img { -webkit-user-drag: none; }
 .wr-summary b { font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wr-hint { text-align: center; font-size: 13px; opacity: .7; }
 
+/* ---------- Lyrics ---------- */
+#npLyrics { color: rgba(255,255,255,.45); }
+#npLyrics.on { color: rgba(255,255,255,.9); }
+#lyricsView { position: fixed; inset: 0; z-index: 26; display: none; flex-direction: column; background: #111; overflow: hidden; }
+#lyricsView.open { display: flex; }
+.ly-bg { position: absolute; inset: -60px; background: #2a1f2e center / cover; filter: blur(60px) saturate(1.5) brightness(.45); transform: scale(1.2); }
+.ly-top, .ly-body, .ly-foot { position: relative; }
+.ly-top { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; gap: 8px; padding: calc(var(--top) + 4px) 10px 6px; }
+.ly-top .icon-btn { color: #fff; }
+.ly-head { min-width: 0; text-align: center; display: flex; flex-direction: column; }
+.ly-head b, .ly-head span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ly-head span { font-size: 14px; color: rgba(255,255,255,.65); }
+.ly-body { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 8px 26px 0; scrollbar-width: none; }
+.ly-body::-webkit-scrollbar { display: none; }
+.ly-lines { padding-top: 24vh; }
+.ly-line { font-size: 30px; line-height: 1.22; font-weight: 800; margin: 0 0 22px; color: rgba(255,255,255,.38); transition: color .3s, transform .3s; transform-origin: left center; cursor: pointer; }
+.ly-line.past { color: rgba(255,255,255,.55); }
+.ly-line.now { color: #fff; }
+.ly-line.gap { font-size: 22px; }
+.ly-pad { height: 55vh; }
+.ly-plain { white-space: pre-wrap; font-size: 22px; line-height: 1.45; font-weight: 700; color: rgba(255,255,255,.92); padding: 10px 0 20px; -webkit-user-select: text; user-select: text; }
+.ly-note { color: rgba(255,255,255,.6); font-size: 14px; margin: 6px 0 24px; }
+.ly-empty { text-align: center; padding: 18vh 6px 0; }
+.ly-empty h2 { font-size: 24px; margin: 0 0 10px; }
+.ly-empty p { color: rgba(255,255,255,.7); }
+.ly-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 20px; }
+.ly-actions .pill { background: rgba(255,255,255,.16); color: #fff; }
+.ly-edit textarea { width: 100%; height: 48vh; resize: none; border: 0; border-radius: 12px; padding: 12px; font: 16px/1.4 -apple-system, system-ui, sans-serif; color: #fff; background: rgba(0,0,0,.35); -webkit-user-select: text; user-select: text; }
+.ly-foot { display: flex; align-items: center; gap: 4px; padding: 6px 16px calc(var(--bottom-safe) + 8px); font-size: 13px; color: rgba(255,255,255,.55); }
+.ly-foot span { flex: 1; }
+.ly-foot .link-btn { color: rgba(255,255,255,.85); font-size: 14px; padding: 8px 6px; }
+.link-btn.inline { padding: 0; font-size: inherit; }
+
+#jobBar { position: fixed; left: 12px; right: 12px; top: calc(var(--top) + 52px); z-index: 29; display: none; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 12px; background: var(--surface-2); box-shadow: 0 8px 24px rgba(0,0,0,.5); font-size: 14px; }
+#jobBar.show { display: flex; }
+#jobBar span { flex: 1; }
+#jobBar button { color: var(--accent); font-weight: 600; }
+
 /* iOS 18 short-window bug: the app ends above the home bar, so don't leave room for it. */
 .ios-short { --bottom-safe: 0px; }
 

@@ -8,8 +8,9 @@ import { icons } from './icons.js';
 import * as pl from './playlists.js';
 import { makeBackup, restoreBackup } from './backup.js';
 import { PERIODS, loadHistory, computeStats, libraryStats, wrappedYears, computeWrapped } from './stats.js';
+import * as ly from './lyrics.js';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 
 // ---------- state ----------
 
@@ -862,6 +863,13 @@ async function viewSettings() {
       <p class="hint" id="storageLine">Checking storage…</p>
     </div>
     <div class="panel">
+      <h2>Lyrics</h2>
+      <p class="hint" id="lyricsLine">${lyricsJob && lyricsJob.running ? `Checking ${lyricsJob.done.toLocaleString()} of ${lyricsJob.total.toLocaleString()}…` : `${lib.songList.filter((id) => haveLyrics.has(id)).length.toLocaleString()} of ${lib.songList.length.toLocaleString()} songs have lyrics saved.`}</p>
+      <p class="hint">Downloads lyrics from LRCLIB, a free lyrics library, and saves them for offline. Only each song's title, artist, album and length are sent.</p>
+      <button class="big-btn secondary" data-act="lyrics-all">${icons.lyrics}<span>${lyricsJob && lyricsJob.running ? 'Getting lyrics…' : 'Get all lyrics'}</span></button>
+      <p class="hint" id="lyricsMissingLine"></p>
+    </div>
+    <div class="panel">
       <h2>Backup</h2>
       <p class="hint">Saves your playlists, listening history, audiobook spots and other choices to a small file (not the music itself). Restore it in a fresh Encore after importing your music again.</p>
       <button class="big-btn secondary" data-act="backup-save">${icons.folder}<span>Save a backup</span></button>
@@ -900,6 +908,11 @@ async function viewSettings() {
     });
   }
   updateStorageLine();
+  ly.missingMap().then((m) => {
+    const n = lib.songList.filter((id) => id in m).length;
+    const el = $('#lyricsMissingLine');
+    if (el && n) el.innerHTML = `${plural(n, 'song')} weren't found last time. <button class="link-btn inline" data-act="lyrics-retry">Try those again</button>`;
+  });
 }
 
 function safeAreas() {
@@ -949,6 +962,7 @@ async function restoreFromFile(file) {
   try {
     const r = await restoreBackup(data, lib);
     await reloadLibrary();
+    refreshLyricsSet();
     const lines = [
       `Restored ${plural(r.playlists, 'playlist')}, ${plural(r.plays, 'play')} of listening history and ${plural(r.books, 'audiobook spot')}.`,
     ];
@@ -1020,6 +1034,7 @@ async function runImport(files) {
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 
   await reloadLibrary();
+  refreshLyricsSet(); // songs with lyrics inside the file
   const lines = [];
   if (!result.total) lines.push('No songs were found in what you picked. Encore can import MP3, FLAC, M4A, AAC and WAV files.');
   else {
@@ -1615,6 +1630,202 @@ function hydrateArtIn(root) {
   });
 }
 
+// ---------- lyrics ----------
+
+const lyricsEl = $('#lyricsView');
+let haveLyrics = new Set();
+let lyricsFor = null;      // track id shown
+let lyricsLines = null;    // synced lines [{ t, text }]
+let lyricsActive = -1;
+let lyricsHoldScroll = 0;  // after you scroll by hand, auto-scroll waits a few seconds
+
+async function refreshLyricsSet() {
+  haveLyrics = await ly.lyricsIds();
+  updateLyricsButton();
+}
+function updateLyricsButton() {
+  const t = player.current;
+  const b = $('#npLyrics');
+  b.classList.toggle('hidden', !t || !!t.isBook);
+  b.classList.toggle('on', !!t && haveLyrics.has(t.id));
+}
+
+function openLyrics() { lyricsEl.classList.add('open'); renderLyrics(true); }
+function closeLyrics() { lyricsEl.classList.remove('open'); lyricsFor = null; lyricsLines = null; }
+
+async function renderLyrics(force = false, mode = null) {
+  const t = player.current;
+  if (!lyricsEl.classList.contains('open')) return;
+  if (!t || t.isBook) { closeLyrics(); return; }
+  if (!force && !mode && lyricsFor === t.id) return;
+  lyricsFor = t.id;
+  lyricsLines = null;
+  lyricsActive = -1;
+  const rec = await ly.getLyrics(t.id);
+  if (lyricsFor !== t.id) return;
+  const v = ly.lyricsView(rec);
+  let body;
+  if (mode === 'searching') body = `<div class="ly-empty"><p>Looking up lyrics…</p></div>`;
+  else if (mode === 'edit') {
+    body = `<div class="ly-edit">
+      <p class="ly-note">Paste or type the lyrics. Lines with times like [01:23.45] will scroll along with the song.</p>
+      <textarea id="lyText" spellcheck="false" placeholder="Lyrics…">${esc(rec ? rec.synced || rec.text || '' : '')}</textarea>
+      <div class="ly-actions"><button class="pill" data-ly="save">Save</button><button class="pill" data-ly="cancel">Cancel</button></div>
+    </div>`;
+  } else if (!v) {
+    const missing = (await ly.missingMap())[t.id];
+    body = `<div class="ly-empty">
+      <h2>No lyrics saved for this song</h2>
+      <p>${missing ? 'Encore looked before and LRCLIB didn\'t have it. You can try again or paste them in.' : 'Find them online once and they\'re saved for offline listening.'}</p>
+      <div class="ly-actions"><button class="pill" data-ly="find">Find lyrics</button><button class="pill" data-ly="edit">Paste lyrics</button></div>
+    </div>`;
+  } else if (v.kind === 'instrumental') {
+    body = `<div class="ly-empty"><h2>♪ Instrumental</h2><p>This song has no words.</p></div>`;
+  } else if (v.kind === 'synced') {
+    lyricsLines = v.lines;
+    body = `<div class="ly-lines">${v.lines.map((l, i) => `<p class="ly-line${l.text ? '' : ' gap'}" data-i="${i}">${esc(l.text) || '♪'}</p>`).join('')}<div class="ly-pad"></div></div>`;
+  } else {
+    body = `<div class="ly-plain">${esc(v.text)}</div><p class="ly-note">These lyrics aren't time-synced, so they don't scroll by themselves.</p>`;
+  }
+  const source = rec ? { embedded: 'From the song file', lrclib: 'Lyrics from LRCLIB', pasted: 'Added by you' }[rec.source] || '' : '';
+  lyricsEl.innerHTML = `
+    <div class="ly-bg" style="${npArtUrl ? `background-image:url('${npArtUrl}')` : ''}"></div>
+    <div class="ly-top">
+      <button class="icon-btn" data-ly="close" aria-label="Close lyrics">${icons.down}</button>
+      <div class="ly-head"><b>${esc(t.title)}</b><span>${esc(t.artist)}</span></div>
+      <button class="icon-btn" data-ly="play" aria-label="Play or pause">${player.playing ? icons.pause : icons.play}</button>
+    </div>
+    <div class="ly-body" id="lyBody">${body}</div>
+    ${rec && !mode ? `<div class="ly-foot"><span>${esc(source)}</span>
+      <button class="link-btn" data-ly="find">Search again</button>
+      <button class="link-btn" data-ly="edit">Edit</button>
+      <button class="link-btn" data-ly="remove">Remove</button></div>` : ''}`;
+  const lyBody = $('#lyBody');
+  const hold = () => { lyricsHoldScroll = Date.now() + 4000; };
+  lyBody.addEventListener('touchstart', hold, { passive: true });
+  lyBody.addEventListener('wheel', hold, { passive: true });
+  syncLyrics(true);
+}
+
+// Light up the line being sung and keep it in view.
+function syncLyrics(jump = false) {
+  if (!lyricsLines || !lyricsEl.classList.contains('open')) return;
+  const now = (player.audio.currentTime || 0) + 0.3;
+  let i = -1;
+  for (let k = 0; k < lyricsLines.length && lyricsLines[k].t <= now; k++) i = k;
+  if (i === lyricsActive && !jump) return;
+  lyricsActive = i;
+  const els = lyricsEl.querySelectorAll('.ly-line');
+  els.forEach((el, k) => { el.classList.toggle('now', k === i); el.classList.toggle('past', k < i); });
+  if (Date.now() < lyricsHoldScroll && !jump) return;
+  const body = $('#lyBody');
+  const target = els[Math.max(0, i)];
+  if (body && target) body.scrollTo({ top: target.offsetTop - body.clientHeight * 0.32, behavior: jump ? 'auto' : 'smooth' });
+}
+
+async function findLyricsNow() {
+  const t = player.current;
+  if (!t) return;
+  if (!navigator.onLine) { toast("You're offline. Lyrics can be found once you have internet."); return; }
+  renderLyrics(true, 'searching');
+  try {
+    const rec = await ly.fetchAndSave(t);
+    await refreshLyricsSet();
+    await renderLyrics(true);
+    if (!rec) toast("LRCLIB doesn't have lyrics for this song. You can paste them in.");
+  } catch {
+    await renderLyrics(true);
+    toast("Couldn't reach the lyrics service. Check your internet and try again.");
+  }
+}
+
+lyricsEl.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-ly]');
+  const t = player.current;
+  if (b) {
+    const a = b.dataset.ly;
+    if (a === 'close') closeLyrics();
+    else if (a === 'play') { player.toggle(); }
+    else if (a === 'find') findLyricsNow();
+    else if (a === 'edit') renderLyrics(true, 'edit');
+    else if (a === 'cancel') renderLyrics(true);
+    else if (a === 'save' && t) {
+      const text = $('#lyText').value.trim();
+      if (!text) { await ly.removeLyrics(t.id); }
+      else if (ly.hasTimestamps(text)) await ly.saveLyrics(t.id, { text: ly.parseLrc(text).map((l) => l.text).join('\n'), synced: text, source: 'pasted' });
+      else await ly.saveLyrics(t.id, { text, synced: '', source: 'pasted' });
+      await refreshLyricsSet();
+      renderLyrics(true);
+    } else if (a === 'remove' && t) {
+      if (!confirm('Remove the saved lyrics for this song?')) return;
+      await ly.removeLyrics(t.id);
+      await refreshLyricsSet();
+      renderLyrics(true);
+    }
+    return;
+  }
+  const line = e.target.closest('.ly-line');
+  if (line && lyricsLines) { // tap a line to jump there
+    player.seek(lyricsLines[+line.dataset.i].t);
+    player.play();
+    lyricsHoldScroll = 0;
+    syncLyrics(true);
+  }
+});
+
+// "Get all lyrics": looks up every song without lyrics, one at a time, while you keep using the app.
+const jobBar = $('#jobBar');
+let lyricsJob = null;
+
+async function getAllLyrics() {
+  if (lyricsJob && lyricsJob.running) return;
+  if (!navigator.onLine) { alert("You're offline. Connect to the internet (Wi-Fi is best) and try again."); return; }
+  const have = await ly.lyricsIds();
+  const missing = await ly.missingMap();
+  const todo = lib.songList.filter((id) => !have.has(id) && !(id in missing)).map((id) => lib.tracks.get(id));
+  if (!todo.length) { alert('Every song has already been checked. Songs LRCLIB didn\'t have can be tried again from Settings.'); return; }
+  if (!confirm(`Look up lyrics for ${plural(todo.length, 'song')}?\n\nThis uses the internet, so make sure you're on Wi-Fi. It runs while you use Encore; keep the app open. If it stops, run it again and it picks up where it left off.`)) return;
+  lyricsJob = { running: true, stop: false, done: 0, total: todo.length, found: 0, errors: 0 };
+  let wake = null;
+  try { wake = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
+  updateJobUI();
+  for (const t of todo) {
+    if (lyricsJob.stop) break;
+    try {
+      if (await ly.fetchAndSave(t)) { lyricsJob.found++; haveLyrics.add(t.id); }
+      lyricsJob.errors = 0;
+    } catch {
+      lyricsJob.errors++;
+      if (!navigator.onLine || lyricsJob.errors >= 3) { lyricsJob.failed = true; break; }
+      await new Promise((r) => setTimeout(r, 2000));
+      continue;
+    }
+    lyricsJob.done++;
+    updateJobUI();
+    await new Promise((r) => setTimeout(r, 120)); // go easy on the free service
+  }
+  try { await wake?.release(); } catch { /* ignore */ }
+  lyricsJob.running = false;
+  await refreshLyricsSet();
+  updateJobUI();
+  toast(lyricsJob.failed ? `Stopped: lost connection to the lyrics service. Found lyrics for ${plural(lyricsJob.found, 'song')} so far.`
+    : `Done. Found lyrics for ${plural(lyricsJob.found, 'song')}.`);
+  setTimeout(() => { if (!lyricsJob.running) jobBar.classList.remove('show'); }, 2500);
+  if (page().view === 'settings') render();
+}
+
+function updateJobUI() {
+  const j = lyricsJob;
+  if (!j) return;
+  jobBar.innerHTML = j.running
+    ? `<span>Getting lyrics… ${j.done.toLocaleString()} / ${j.total.toLocaleString()} · ${j.found.toLocaleString()} found</span><button data-job="stop">${j.stop ? 'Stopping…' : 'Stop'}</button>`
+    : `<span>Lyrics: found ${j.found.toLocaleString()} of ${j.done.toLocaleString()} checked</span>`;
+  jobBar.classList.add('show');
+  const line = $('#lyricsLine');
+  if (line) line.textContent = j.running ? `Checking ${j.done.toLocaleString()} of ${j.total.toLocaleString()}…` : line.textContent;
+}
+jobBar.addEventListener('click', (e) => { if (e.target.closest('[data-job="stop"]') && lyricsJob) { lyricsJob.stop = true; updateJobUI(); } });
+
 // ---------- deleting from Encore ----------
 
 let deletedKeys = [];
@@ -1665,6 +1876,8 @@ document.addEventListener('click', (e) => {
     case 'pl-delete': removePlaylist(page().key); break;
     case 'q-jump': if (el.closest('#content')) player.playList(list, +el.dataset.i, { label }); break; // editable playlist rows
     case 'backup-save': saveBackup(); break;
+    case 'lyrics-all': getAllLyrics(); break;
+    case 'lyrics-retry': ly.clearMissing().then(() => { render(); getAllLyrics(); }); break;
     case 'stat-period': page().period = el.dataset.period; page().restore = content.scrollTop; render(); break;
     case 'see-all': push({ view: 'statlist', type: el.dataset.type, period: page().period }); break;
     case 'wrapped': openWrapped(+el.dataset.year); break;
@@ -1709,6 +1922,7 @@ $('#npBack').addEventListener('click', () => player.skip(-15));
 $('#npFwd').addEventListener('click', () => player.skip(15));
 $('#npArt').addEventListener('click', () => openZoom(player.current?.art));
 $('#npQueue').addEventListener('click', openUpNext);
+$('#npLyrics').addEventListener('click', openLyrics);
 $('#npMore').addEventListener('click', () => { const t = player.current; if (t && !t.isBook) openMenu('song', t.id); });
 $('#npAlbum').addEventListener('click', (e) => { const k = e.currentTarget.dataset.key; if (k) { closeNowPlaying(); goTo({ view: 'album', key: k }); } });
 $('#zoomClose').addEventListener('click', closeZoom);
@@ -1724,7 +1938,9 @@ seek.addEventListener('input', () => {
 });
 seek.addEventListener('change', () => { player.seek(+seek.value); scrubbing = false; renderTime(); });
 
-player.addEventListener('change', () => { renderPlayer(); renderUpNext(); });
+player.addEventListener('change', () => { renderPlayer(); renderUpNext(); updateLyricsButton(); renderLyrics(); });
+player.addEventListener('time', () => syncLyrics());
+player.addEventListener('state', () => { const b = lyricsEl.querySelector('[data-ly="play"]'); if (b) b.innerHTML = player.playing ? icons.pause : icons.play; });
 player.addEventListener('queue', renderUpNext);
 player.addEventListener('state', () => { renderPlayState(); renderModes(); });
 player.addEventListener('time', renderTime);
@@ -1772,6 +1988,7 @@ async function start() {
   $('#npNext').innerHTML = icons.next;
   $('#npShuffle').innerHTML = icons.shuffle;
   $('#npQueue').innerHTML = icons.queue;
+  $('#npLyrics').innerHTML = icons.lyrics;
   $('#npMore').innerHTML = icons.more;
   $('#npBack').innerHTML = icons.back15;
   $('#npFwd').innerHTML = icons.fwd15;
@@ -1783,6 +2000,7 @@ async function start() {
   try {
     await reloadLibrary();
     player.restore();
+    refreshLyricsSet();
   } catch (err) {
     console.error(err);
     content.innerHTML = `<div class="empty"><h2>Encore couldn't open its storage</h2><p>${esc(err.message || err)}</p></div>`;
