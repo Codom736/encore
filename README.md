@@ -58,8 +58,10 @@ Songs already imported are skipped and only the new ones are copied.
 - Backups now include all downloaded/pasted lyrics and every library fix
 - Fixed a song occasionally playing silently after pressing play on the lock screen
 
-## Coming next
-5. Polish, a fix-the-tags screen, and stats backup
+## 1.6
+- Letter headings in Artists, Songs and Albums; the current letter stays pinned at the top
+  while you scroll, and the next one pushes it away
+- Albums gets the A–Z strip too
 
 ## Testing on the PC
 `powershell -ExecutionPolicy Bypass -File tools\serve.ps1`, then open http://localhost:8123/.

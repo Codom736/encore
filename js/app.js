@@ -1,4 +1,4 @@
-// app.js — Encore's screens: tabs, library pages, mini player, Now Playing, art zoom, import.
+﻿// app.js â€” Encore's screens: tabs, library pages, mini player, Now Playing, art zoom, import.
 
 import * as db from './db.js';
 import { buildLibrary, search, sortLetter, mergedKey } from './library.js';
@@ -10,7 +10,7 @@ import { makeBackup, restoreBackup } from './backup.js';
 import { PERIODS, loadHistory, computeStats, libraryStats, wrappedYears, computeWrapped } from './stats.js';
 import * as ly from './lyrics.js';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 
 // ---------- state ----------
 
@@ -173,7 +173,7 @@ function titleOf(p) {
 
 const largeTitle = (text, extra = '') => `<h1 class="large-title">${esc(text)}${extra}</h1>`;
 
-// Song rows: tap to play, press and hold (or tap •••) for the menu. Audiobook chapters get no menu.
+// Song rows: tap to play, press and hold (or tap â€¢â€¢â€¢) for the menu. Audiobook chapters get no menu.
 function songRow(t, i, { showArt = true, number = null, sub = null, menu = !t.isBook } = {}) {
   const playing = player.current && player.current.id === t.id;
   const lead = number !== null
@@ -200,7 +200,7 @@ function albumCard(al, sub) {
   return `<div class="card" data-act="album" data-key="${esc(al.key)}"${al.isBook ? '' : ' data-menu="album"'}>
     ${artTag(al.artId, 'card-art')}
     <div class="card-title">${esc(al.title)}</div>
-    <div class="card-sub">${esc(sub ?? (al.show ? al.showKind : al.isBook ? `Audiobook · ${al.artistName}` : al.artistName))}</div>
+    <div class="card-sub">${esc(sub ?? (al.show ? al.showKind : al.isBook ? `Audiobook Â· ${al.artistName}` : al.artistName))}</div>
   </div>`;
 }
 
@@ -211,34 +211,94 @@ const playButtons = () => `<div class="play-buttons">
 
 // A list that only draws the rows on screen, so 5,000+ songs scroll smoothly.
 const ROW_H = 60;
+const HEAD_H = 28;
+// With `letters`, each letter gets a small heading, and the current letter stays
+// pinned at the top while you scroll through it (the next one pushes it away).
 function virtualList(holder, items, renderRow, letters) {
-  holder.style.height = items.length * ROW_H + 'px';
+  const n = items.length;
+  const rowY = new Float64Array(n);
+  const heads = []; // { letter, y, index }
+  let y = 0, prev = null;
+  for (let i = 0; i < n; i++) {
+    if (letters) {
+      const L = letters(items[i]);
+      if (L !== prev) { heads.push({ letter: L, y, index: i }); y += HEAD_H; prev = L; }
+    }
+    rowY[i] = y; y += ROW_H;
+  }
+  holder.style.height = y + 'px';
+
+  // the pinned letter sits just above the list and sticks to the top of the screen
+  let pin = null;
+  if (heads.length) {
+    pin = document.createElement('div');
+    pin.className = 'letter-pin';
+    pin.innerHTML = '<span></span>';
+    holder.before(pin);
+  }
+  const rowAt = (pos) => { // last row whose top is at or above pos
+    let lo = 0, hi = n - 1, ans = 0;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (rowY[mid] <= pos) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+    return ans;
+  };
+  let pinLetter = null, pinShift = null;
+  const updatePin = (top) => {
+    let h = 0;
+    while (h + 1 < heads.length && heads[h + 1].y <= top) h++;
+    const next = heads[h + 1];
+    const shift = next ? Math.min(0, next.y - top - HEAD_H) : 0;
+    if (heads[h].letter !== pinLetter) { pinLetter = heads[h].letter; pin.firstChild.textContent = pinLetter; }
+    if (shift !== pinShift) { pinShift = shift; pin.style.transform = shift ? `translateY(${shift}px)` : ''; }
+  };
+
   let first = -1, last = -1;
   const draw = () => {
     const top = content.scrollTop - holder.offsetTop;
-    const f = Math.max(0, Math.floor(top / ROW_H) - 8);
-    const l = Math.min(items.length, Math.ceil((top + content.clientHeight) / ROW_H) + 8);
+    if (pin) updatePin(Math.max(0, top));
+    if (!n) return;
+    const f = Math.max(0, rowAt(top) - 8);
+    const l = Math.min(n, rowAt(top + content.clientHeight) + 9);
     if (f === first && l === last) return;
     first = f; last = l;
     let html = '';
-    for (let i = f; i < l; i++) html += `<div class="vrow" style="transform:translateY(${i * ROW_H}px)">${renderRow(items[i], i)}</div>`;
+    for (const hd of heads) {
+      if (hd.index >= f && hd.index < l) html += `<div class="letter-head" style="transform:translateY(${hd.y}px)">${hd.letter}</div>`;
+    }
+    for (let i = f; i < l; i++) html += `<div class="vrow" style="transform:translateY(${rowY[i]}px)">${renderRow(items[i], i)}</div>`;
     holder.innerHTML = html;
     hydrateArt(holder);
   };
-  const redraw = () => { first = last = -1; draw(); };
+  const redraw = () => { first = last = -1; pinLetter = pinShift = null; draw(); };
   content.addEventListener('scroll', draw, { passive: true });
   window.addEventListener('resize', redraw);
   cleanup.push(() => { content.removeEventListener('scroll', draw); window.removeEventListener('resize', redraw); });
   draw();
-  if (letters) alphabetScrubber(holder, items, letters);
+  if (letters) alphabetScrubber(n, heads.map((hd) => [hd.letter, holder.offsetTop + hd.y]));
   return redraw;
 }
 
-// The A–Z strip on the right edge, like the iPhone Music app.
-function alphabetScrubber(holder, items, letterOf) {
-  const firstIndex = new Map();
-  items.forEach((it, i) => { const L = letterOf(it); if (!firstIndex.has(L)) firstIndex.set(L, i); });
-  if (items.length < 30) return;
+// The Albums grid, split into letter sections. The headings are CSS-sticky,
+// so the current letter stays pinned at the top until the next one pushes it off.
+function letterSections(items, letterOf, renderItem) {
+  let html = '', open = null;
+  for (const it of items) {
+    const L = letterOf(it);
+    if (L !== open) {
+      if (open !== null) html += '</div></section>';
+      html += `<section class="letter-sec" data-letter="${L}"><div class="letter-pin static"><span>${L}</span></div><div class="grid">`;
+      open = L;
+    }
+    html += renderItem(it);
+  }
+  if (open !== null) html += '</div></section>';
+  return html;
+}
+
+// The Aâ€“Z strip on the right edge, like the iPhone Music app.
+// `stops` is a list of [letter, scroll position of that letter's heading].
+function alphabetScrubber(count, stops) {
+  const firstIndex = new Map(stops);
+  if (count < 30) return;
   const all = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#'.split('');
   const bar = document.createElement('div');
   bar.className = 'scrubber';
@@ -250,7 +310,7 @@ function alphabetScrubber(holder, items, letterOf) {
     const i = Math.max(0, Math.min(all.length - 1, Math.floor(((clientY - r.top) / r.height) * all.length)));
     // nearest letter at or after the touched one that has items
     for (let k = i; k < all.length; k++) {
-      if (firstIndex.has(all[k])) { content.scrollTop = holder.offsetTop + firstIndex.get(all[k]) * ROW_H - 8; return; }
+      if (firstIndex.has(all[k])) { content.scrollTop = firstIndex.get(all[k]); return; }
     }
   };
   bar.addEventListener('pointerdown', (e) => { bar.setPointerCapture(e.pointerId); bar.classList.add('active'); jump(e.clientY); e.preventDefault(); });
@@ -267,7 +327,7 @@ function viewEmpty() {
     <div class="empty-icon">${icons.note}</div>
     <h2>Welcome to Encore</h2>
     <p>Your music lives on your phone, so Encore works with no signal and in airplane mode.</p>
-    <p>To start, import the songs from your foobar2000 folder. In the file picker, go to <b>On My iPhone → foobar2000</b> (or wherever your music is) and select everything.</p>
+    <p>To start, import the songs from your foobar2000 folder. In the file picker, go to <b>On My iPhone â†’ foobar2000</b> (or wherever your music is) and select everything.</p>
     <button class="big-btn" data-act="settings">${icons.plus}<span>Import music</span></button>
   </div>`;
 }
@@ -296,7 +356,7 @@ const playlistArt = (p) => { const id = playlistTracks(p).find((t) => lib.tracks
 function viewPlaylists() {
   const lists = pl.allPlaylists().slice().sort((a, b) => a.name.localeCompare(b.name));
   content.innerHTML = largeTitle('Playlists')
-    + `<div class="row new-pl" data-act="new-playlist"><span class="art sm placeholder accent">${icons.plus}</span><div class="row-text"><div class="row-title accent-text">New Playlist…</div></div></div>`
+    + `<div class="row new-pl" data-act="new-playlist"><span class="art sm placeholder accent">${icons.plus}</span><div class="row-text"><div class="row-title accent-text">New Playlistâ€¦</div></div></div>`
     + lists.map((p) => {
       const n = playlistTracks(p).length;
       return `<div class="row" data-act="playlist" data-key="${p.id}" data-menu="playlist">
@@ -322,7 +382,7 @@ function viewPlaylist(p) {
     <div class="album-head">
       ${artTag(playlistArt(list), 'hero-sq')}
       <h1 class="album-title">${esc(list.name)}</h1>
-      <div class="hint">${plural(ids.length, 'song')}${ids.length ? ` · ${fmtLong(dur)}` : ''}</div>
+      <div class="hint">${plural(ids.length, 'song')}${ids.length ? ` Â· ${fmtLong(dur)}` : ''}</div>
     </div>
     ${ids.length && !editing ? playButtons() : ''}
     <div class="pl-tools">
@@ -356,9 +416,9 @@ async function newPlaylist(thenAdd = null) {
 function pickPlaylist(ids) {
   const lists = pl.allPlaylists().slice().sort((a, b) => b.updatedAt - a.updatedAt);
   openSheet(`
-    <div class="sheet-title">Add ${plural(ids.length, 'song')} to…</div>
+    <div class="sheet-title">Add ${plural(ids.length, 'song')} toâ€¦</div>
     <div class="sheet-group">
-      <button class="sheet-item" data-pick="new">${icons.plus}<span>New Playlist…</span></button>
+      <button class="sheet-item" data-pick="new">${icons.plus}<span>New Playlistâ€¦</span></button>
       ${lists.map((p) => `<button class="sheet-item" data-pick="${p.id}">${icons.playlist}<span>${esc(p.name)}</span><small>${playlistTracks(p).length}</small></button>`).join('')}
     </div>
     <div class="sheet-group"><button class="sheet-item cancel" data-pick="cancel">Cancel</button></div>`, async (pick) => {
@@ -407,7 +467,7 @@ function columnChart(bars, unit, { every = 1 } = {}) {
   const n = bars.length;
   return `<div class="chart" role="img" aria-label="${esc(bars.map((b) => `${b.label}: ${b.value} ${unit}`).join(', '))}">
     <div class="chart-plot" style="--cols:${n}">
-      ${bars.map((b, i) => `<div class="col${i > n * 0.75 ? ' right' : i < n * 0.25 ? ' left' : ''}" style="--h:${(b.value / top) * 100}%" data-tip="${esc(b.label)} · ${b.value.toLocaleString()} ${unit}"><i style="height:var(--h)"></i>${i === maxIdx ? `<em>${b.value.toLocaleString()} ${unit}</em>` : ''}</div>`).join('')}
+      ${bars.map((b, i) => `<div class="col${i > n * 0.75 ? ' right' : i < n * 0.25 ? ' left' : ''}" style="--h:${(b.value / top) * 100}%" data-tip="${esc(b.label)} Â· ${b.value.toLocaleString()} ${unit}"><i style="height:var(--h)"></i>${i === maxIdx ? `<em>${b.value.toLocaleString()} ${unit}</em>` : ''}</div>`).join('')}
     </div>
     <div class="chart-x" style="--cols:${n}">${bars.map((b, i) => `<span>${i % every === 0 || i === n - 1 ? esc(b.short) : ''}</span>`).join('')}</div>
   </div>`;
@@ -417,7 +477,7 @@ function columnChart(bars, unit, { every = 1 } = {}) {
 function barList(items, unit) {
   if (!items.length) return '';
   const max = Math.max(1, ...items.map((x) => x.value));
-  return `<div class="hbars">${items.map((x) => `<div class="hbar" data-tip="${esc(x.label)} · ${x.value.toLocaleString()} ${unit}">
+  return `<div class="hbars">${items.map((x) => `<div class="hbar" data-tip="${esc(x.label)} Â· ${x.value.toLocaleString()} ${unit}">
       <span class="hbar-label">${esc(x.label)}</span>
       <span class="hbar-track"><i style="width:${Math.max(2, (x.value / max) * 100)}%"></i></span>
       <span class="hbar-value">${x.value.toLocaleString()}</span>
@@ -428,7 +488,7 @@ const statTile = (label, value, note = '') => `<div class="tile"><span>${esc(lab
 
 function viewStats(p) {
   p.period ||= 'month';
-  if (p.restore == null) content.innerHTML = largeTitle('Stats') + '<p class="hint pad">Adding up your listening…</p>';
+  if (p.restore == null) content.innerHTML = largeTitle('Stats') + '<p class="hint pad">Adding up your listeningâ€¦</p>';
   loadHistory().then((hist) => {
     if (page() !== p) return;
     renderStats(p, hist);
@@ -460,11 +520,11 @@ function renderStats(p, hist) {
     <button class="wrapped-card" data-act="wrapped" data-year="${year}">
       <span class="wc-kicker">Encore Wrapped</span>
       <span class="wc-title">Your ${year} so far</span>
-      <span class="wc-sub">${yearWrapped.minutes.toLocaleString()} minutes · ${plural(yearWrapped.artists, 'artist')} · tap to play</span>
+      <span class="wc-sub">${yearWrapped.minutes.toLocaleString()} minutes Â· ${plural(yearWrapped.artists, 'artist')} Â· tap to play</span>
     </button>
 
     <div class="hero">
-      <div class="hero-label">Listening time · ${esc(per.long)}</div>
+      <div class="hero-label">Listening time Â· ${esc(per.long)}</div>
       <div class="hero-value">${fmtListen(s.listenMs)}</div>
     </div>
     <div class="tiles">
@@ -492,7 +552,7 @@ function renderStats(p, hist) {
         ${statTile('Listened', fmtListen(s.books.ms))}
         ${statTile('Finished', s.books.finished.toLocaleString(), s.books.finished === 1 ? 'book' : 'books')}
       </div>
-      ${s.books.current ? `<div class="row" data-act="book" data-key="${esc(s.books.current.key)}">${artTag(s.books.current.artId, 'sm')}<div class="row-text"><div class="row-title">${esc(s.books.current.title)}</div><div class="row-sub">Currently listening · ${esc(s.books.current.artistName)}</div></div><span class="chev">${icons.back}</span></div>` : ''}` : ''}
+      ${s.books.current ? `<div class="row" data-act="book" data-key="${esc(s.books.current.key)}">${artTag(s.books.current.artId, 'sm')}<div class="row-text"><div class="row-title">${esc(s.books.current.title)}</div><div class="row-sub">Currently listening Â· ${esc(s.books.current.artistName)}</div></div><span class="chev">${icons.back}</span></div>` : ''}` : ''}
 
     <h2 class="section">Your library</h2>
     <div class="tiles">
@@ -512,7 +572,7 @@ function renderStats(p, hist) {
 const hourName = (h) => (h === 0 ? '12a' : h < 12 ? `${h}a` : h === 12 ? '12p' : `${h - 12}p`);
 
 function viewStatList(p) {
-  content.innerHTML = '<p class="hint pad">Loading…</p>';
+  content.innerHTML = '<p class="hint pad">Loadingâ€¦</p>';
   loadHistory().then((hist) => {
     if (page() !== p) return;
     const s = computeStats(hist, lib, p.period);
@@ -520,7 +580,7 @@ function viewStatList(p) {
     const songIds = p.type === 'songs' ? items.map((x) => x.trackId).filter(Boolean) : [];
     p.list = songIds;
     const per = PERIODS.find((x) => x.id === p.period);
-    content.innerHTML = largeTitle(STATLIST_TITLES[p.type]) + `<p class="hint pad">${esc(per.long)} · ${plural(items.length, p.type.slice(0, -1))}</p><div class="vlist" id="vl"></div>`;
+    content.innerHTML = largeTitle(STATLIST_TITLES[p.type]) + `<p class="hint pad">${esc(per.long)} Â· ${plural(items.length, p.type.slice(0, -1))}</p><div class="vlist" id="vl"></div>`;
     virtualList($('#vl'), items, (x, i) => rankRow(x, i, playsText(x.plays), x.trackId ? songIds.indexOf(x.trackId) : -1));
   });
 }
@@ -603,9 +663,9 @@ function wrappedDeck(w) {
   if (ta) add('c', `<p class="wr-kicker">Your top ${ta.sub === 'Musical' || ta.sub === 'Soundtrack' ? 'show' : 'artist'}</p>${artTag(ta.art, ta.round ? 'wr-art round' : 'wr-art')}<h1 class="wr-mid">${esc(ta.title)}</h1><p class="wr-text">${playsText(ta.plays)}</p>`);
   if (w.topArtists.length > 1) add('d', `<p class="wr-kicker">Your top artists</p>${list(w.topArtists, (x) => x.plays.toLocaleString())}`);
   const ts = w.topSongs[0];
-  if (ts) add('a', `<p class="wr-kicker">Your top song</p>${artTag(ts.art, 'wr-art')}<h1 class="wr-mid">${esc(ts.title)}</h1><p class="wr-text">${esc(ts.sub)} · ${playsText(ts.plays)}</p>`);
+  if (ts) add('a', `<p class="wr-kicker">Your top song</p>${artTag(ts.art, 'wr-art')}<h1 class="wr-mid">${esc(ts.title)}</h1><p class="wr-text">${esc(ts.sub)} Â· ${playsText(ts.plays)}</p>`);
   if (w.topSongs.length > 1) add('b', `<p class="wr-kicker">Your top songs</p>${list(w.topSongs, (x) => x.plays.toLocaleString())}`);
-  if (w.topAlbum) add('c', `<p class="wr-kicker">Your top album</p>${artTag(w.topAlbum.art, 'wr-art')}<h1 class="wr-mid">${esc(w.topAlbum.title)}</h1><p class="wr-text">${esc(w.topAlbum.sub)} · ${playsText(w.topAlbum.plays)}</p>`);
+  if (w.topAlbum) add('c', `<p class="wr-kicker">Your top album</p>${artTag(w.topAlbum.art, 'wr-art')}<h1 class="wr-mid">${esc(w.topAlbum.title)}</h1><p class="wr-text">${esc(w.topAlbum.sub)} Â· ${playsText(w.topAlbum.plays)}</p>`);
   add('d', `<p class="wr-kicker">You played</p><h1 class="wr-huge">${w.artists.toLocaleString()}</h1><p class="wr-text">different artists and ${plural(w.songs, 'different song')}${w.newArtists ? `. <b>${w.newArtists.toLocaleString()}</b> of those artists were new to you this year.` : '.'}</p>`);
   if (w.favorite) {
     const busy = w.busiest ? new Date(w.busiest.day + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }) : '';
@@ -617,8 +677,8 @@ function wrappedDeck(w) {
   add('a', `<p class="wr-kicker">Your ${esc(yr)}</p>
     <div class="wr-summary">
       <div><small>Minutes</small><b>${w.minutes.toLocaleString()}</b></div>
-      <div><small>Top artist</small><b>${esc(ta ? ta.title : '—')}</b></div>
-      <div><small>Top song</small><b>${esc(ts ? ts.title : '—')}</b></div>
+      <div><small>Top artist</small><b>${esc(ta ? ta.title : 'â€”')}</b></div>
+      <div><small>Top song</small><b>${esc(ts ? ts.title : 'â€”')}</b></div>
       <div><small>Artists</small><b>${w.artists.toLocaleString()}</b></div>
     </div>
     <p class="wr-text">${w.soFar ? 'Check back as the year goes on.' : 'Thanks for listening.'}</p>`);
@@ -643,7 +703,7 @@ function bookStatus(b, pr) {
   if (pr.state === 'new') return 'Not started';
   if (pr.state === 'finished') return 'Finished';
   const pct = b.duration ? Math.min(99, Math.floor((pr.done / b.duration) * 100)) : 0;
-  return `${pct}% · ${fmtLong(Math.max(0, b.duration - pr.done))} left`;
+  return `${pct}% Â· ${fmtLong(Math.max(0, b.duration - pr.done))} left`;
 }
 
 const progressBar = (b, pr) => `<div class="mini-bar"><i style="width:${b.duration ? Math.min(100, (pr.done / b.duration) * 100) : 0}%"></i></div>`;
@@ -674,7 +734,7 @@ function viewBook(p) {
   const pr = bookProgress(b);
   const multi = b.trackIds.length > 1;
   const label = pr.state === 'progress'
-    ? `Resume · ${multi ? `Part ${pr.idx + 1}, ` : ''}${fmtTime(pr.time)}`
+    ? `Resume Â· ${multi ? `Part ${pr.idx + 1}, ` : ''}${fmtTime(pr.time)}`
     : pr.state === 'finished' ? 'Listen again' : 'Start listening';
   const rows = b.trackIds.map((id, i) => songRow(lib.tracks.get(id), i, { number: i + 1, sub: '' })).join('');
   content.innerHTML = `
@@ -682,7 +742,7 @@ function viewBook(p) {
       <div class="zoomable" data-act="zoom-art" data-art="${b.artId || ''}">${artTag(b.artId, 'hero-sq')}</div>
       <h1 class="album-title">${esc(b.title)}</h1>
       <div class="album-artist static">${esc(b.artistName)}</div>
-      <div class="hint">Audiobook · ${fmtLong(b.duration)}</div>
+      <div class="hint">Audiobook Â· ${fmtLong(b.duration)}</div>
     </div>
     <div class="book-progress">${progressBar(b, pr)}<div class="hint">${esc(bookStatus(b, pr))}</div></div>
     <div class="play-buttons single"><button class="pill" data-act="book-resume">${icons.play}<span>${esc(label)}</span></button></div>
@@ -744,7 +804,10 @@ function viewArtists(p) {
 
 function viewAlbums() {
   content.innerHTML = largeTitle('Albums', `<span class="count">${lib.albumList.length.toLocaleString()}</span>`)
-    + `<div class="grid">${lib.albumList.map((al) => albumCard(al)).join('')}</div>`;
+    + letterSections(lib.albumList, (al) => sortLetter(al.title), albumCard);
+  if (lib.albumList.length >= 30) {
+    alphabetScrubber(lib.albumList.length, [...content.querySelectorAll('.letter-sec')].map((s) => [s.dataset.letter, s.offsetTop]));
+  }
 }
 
 function viewSongs(p) {
@@ -759,7 +822,7 @@ function viewMusicals() {
     ? `<div class="grid">${shows.map((s) => `<div class="card" data-act="artist" data-key="${esc(s.key)}">
         ${artTag(s.artId, 'card-art')}
         <div class="card-title">${esc(s.name)}</div>
-        <div class="card-sub">${esc(s.kind)} · ${plural(s.trackIds.length, 'song')}</div>
+        <div class="card-sub">${esc(s.kind)} Â· ${plural(s.trackIds.length, 'song')}</div>
       </div>`).join('')}</div>`
     : `<p class="hint pad">No musicals or soundtracks found yet. Albums whose title, album artist or genre mentions things like "Original Broadway Cast", "Cast Recording", "Soundtrack" or "Musical" show up here.</p>`);
 }
@@ -791,18 +854,18 @@ function viewArtist(p) {
   p.list = a.trackIds;
   const albums = a.albumKeys.map((k) => lib.albums.get(k));
   // For a show with a single album, go straight to the track list.
-  const subtitle = a.kind ? `${a.kind} · ${plural(a.trackIds.length, 'song')}` : `${plural(albums.length, 'album')} · ${plural(a.trackIds.length, 'song')}`;
+  const subtitle = a.kind ? `${a.kind} Â· ${plural(a.trackIds.length, 'song')}` : `${plural(albums.length, 'album')} Â· ${plural(a.trackIds.length, 'song')}`;
   content.innerHTML = `
     <div class="artist-head">
       ${artTag(a.artId, a.kind ? 'hero' : 'hero round')}
       <h1 class="large-title center">${esc(a.name)}</h1>
-      <div class="hint center">${subtitle} · ${fmtLong(a.duration)}</div>
+      <div class="hint center">${subtitle} Â· ${fmtLong(a.duration)}</div>
     </div>
     ${playButtons()}
     <h2 class="section">Albums</h2>
     <div class="grid">${albums.map((al) => {
       const mine = al.trackIds.filter((id) => lib.tracks.get(id).artistKey === a.key).length;
-      return albumCard(al, [al.year, mine < al.trackIds.length ? plural(mine, 'song') : ''].filter(Boolean).join(' · ') || al.artistName);
+      return albumCard(al, [al.year, mine < al.trackIds.length ? plural(mine, 'song') : ''].filter(Boolean).join(' Â· ') || al.artistName);
     }).join('')}</div>
     <div class="move-box">
       <button class="link-btn" data-act="rename-artist" data-key="${esc(a.key)}">${a.kind ? 'Rename show' : 'Rename artist'}</button>
@@ -830,7 +893,7 @@ function viewAlbum(p) {
       <div class="zoomable" data-act="zoom-art" data-art="${al.artId || ''}">${artTag(al.artId, 'hero-sq')}</div>
       <h1 class="album-title">${esc(al.title)}</h1>
       <button class="album-artist" data-act="artist" data-key="${esc(artistKey)}">${esc(al.show || al.artistName)}</button>
-      <div class="hint">${[al.showKind, al.show ? '' : al.genre, al.year].filter(Boolean).map(esc).join(' · ')}</div>
+      <div class="hint">${[al.showKind, al.show ? '' : al.genre, al.year].filter(Boolean).map(esc).join(' Â· ')}</div>
     </div>
     ${playButtons()}
     <div class="tracks">${rows}</div>
@@ -850,7 +913,7 @@ async function viewSettings() {
     ${largeTitle('Settings')}
     <div class="panel">
       <h2>Add music</h2>
-      <p class="hint">Pick songs from your foobar2000 folder (<b>On My iPhone → foobar2000</b>). Encore keeps its own copy, so it plays with no signal.</p>
+      <p class="hint">Pick songs from your foobar2000 folder (<b>On My iPhone â†’ foobar2000</b>). Encore keeps its own copy, so it plays with no signal.</p>
       <label class="big-btn">${icons.plus}<span>Choose songs</span>
         <input type="file" id="pickFiles" multiple accept="audio/*,.mp3,.flac,.m4a,.m4b,.aac,.wav" hidden></label>
       ${supportsFolder ? `<label class="big-btn secondary">${icons.folder}<span>Choose a whole folder</span>
@@ -867,15 +930,15 @@ async function viewSettings() {
         <div><b>${lib.showList.length.toLocaleString()}</b><span>musicals &amp; soundtracks</span></div>
         <div><b>${lib.bookList.length.toLocaleString()}</b><span>audiobooks</span></div>
       </div>
-      <p class="hint">${fmtLong(lib.totalDuration)} of music${lib.bookList.length ? ` · ${fmtLong(lib.bookDuration)} of audiobooks` : ''} · ${fmtBytes(lib.totalBytes)}</p>
-      <p class="hint" id="storageLine">Checking storage…</p>
+      <p class="hint">${fmtLong(lib.totalDuration)} of music${lib.bookList.length ? ` Â· ${fmtLong(lib.bookDuration)} of audiobooks` : ''} Â· ${fmtBytes(lib.totalBytes)}</p>
+      <p class="hint" id="storageLine">Checking storageâ€¦</p>
     </div>
     ${fixesPanel()}
     <div class="panel">
       <h2>Lyrics</h2>
-      <p class="hint" id="lyricsLine">${lyricsJob && lyricsJob.running ? `Checking ${lyricsJob.done.toLocaleString()} of ${lyricsJob.total.toLocaleString()}…` : `${lib.songList.filter((id) => haveLyrics.has(id)).length.toLocaleString()} of ${lib.songList.length.toLocaleString()} songs have lyrics saved.`}</p>
+      <p class="hint" id="lyricsLine">${lyricsJob && lyricsJob.running ? `Checking ${lyricsJob.done.toLocaleString()} of ${lyricsJob.total.toLocaleString()}â€¦` : `${lib.songList.filter((id) => haveLyrics.has(id)).length.toLocaleString()} of ${lib.songList.length.toLocaleString()} songs have lyrics saved.`}</p>
       <p class="hint">Downloads lyrics from LRCLIB, a free lyrics library, and saves them for offline. Only each song's title, artist, album and length are sent.</p>
-      <button class="big-btn secondary" data-act="lyrics-all">${icons.lyrics}<span>${lyricsJob && lyricsJob.running ? 'Getting lyrics…' : 'Get all lyrics'}</span></button>
+      <button class="big-btn secondary" data-act="lyrics-all">${icons.lyrics}<span>${lyricsJob && lyricsJob.running ? 'Getting lyricsâ€¦' : 'Get all lyrics'}</span></button>
       <p class="hint" id="lyricsMissingLine"></p>
     </div>
     <div class="panel">
@@ -898,7 +961,7 @@ async function viewSettings() {
     <div class="panel">
       <h2>Playback check</h2>
       <p class="hint">Start a song, then come here. These numbers update live; a screenshot helps Claude fix playback problems.</p>
-      <pre class="diag" id="playDiag">…</pre>
+      <pre class="diag" id="playDiag">â€¦</pre>
       <div class="diag-buttons">
         <button class="pill" data-act="diag-jump">Jump ahead 30 s</button>
         <button class="pill" data-act="diag-mode">Switch loading mode</button>
@@ -909,7 +972,7 @@ async function viewSettings() {
       <p class="hint">If Encore doesn't fit your screen right, send Claude these numbers (a screenshot of this box is perfect).</p>
       <pre class="diag">${esc(screenReport())}</pre>
     </div>
-    <p class="hint center pad">Encore ${APP_VERSION} · works offline</p>`;
+    <p class="hint center pad">Encore ${APP_VERSION} Â· works offline</p>`;
 
   const backupInput = document.getElementById('pickBackup');
   backupInput.addEventListener('change', () => {
@@ -1000,17 +1063,17 @@ async function restoreFromFile(file) {
 function playbackReport() {
   const a = player.audio;
   const t = player.current;
-  const ranges = (r) => { const out = []; for (let i = 0; i < r.length; i++) out.push(`${r.start(i).toFixed(1)}–${r.end(i).toFixed(1)}`); return out.join(', ') || 'none'; };
+  const ranges = (r) => { const out = []; for (let i = 0; i < r.length; i++) out.push(`${r.start(i).toFixed(1)}â€“${r.end(i).toFixed(1)}`); return out.join(', ') || 'none'; };
   const s = player.lastSeek;
   const info = player.loadInfo || {};
   return [
     `song: ${t ? t.title : 'nothing loaded'}`,
-    `mode: ${info.mode || loadMode()} · ${info.type || '?'} · ${info.size ? fmtBytes(info.size) : '?'}`,
-    `state: ${a.paused ? 'paused' : 'playing'} · ready ${a.readyState} · network ${a.networkState}${a.error ? ` · error ${a.error.code}` : ''}`,
-    `position: ${(a.currentTime || 0).toFixed(1)} of ${Number.isFinite(a.duration) ? a.duration.toFixed(1) : String(a.duration)}${player.pendingResume != null ? ` · will start at ${player.pendingResume.toFixed(1)}` : ''}${a.muted ? ' · muted' : ''}`,
-    `seekable: ${ranges(a.seekable)} · buffered: ${ranges(a.buffered)}`,
+    `mode: ${info.mode || loadMode()} Â· ${info.type || '?'} Â· ${info.size ? fmtBytes(info.size) : '?'}`,
+    `state: ${a.paused ? 'paused' : 'playing'} Â· ready ${a.readyState} Â· network ${a.networkState}${a.error ? ` Â· error ${a.error.code}` : ''}`,
+    `position: ${(a.currentTime || 0).toFixed(1)} of ${Number.isFinite(a.duration) ? a.duration.toFixed(1) : String(a.duration)}${player.pendingResume != null ? ` Â· will start at ${player.pendingResume.toFixed(1)}` : ''}${a.muted ? ' Â· muted' : ''}`,
+    `seekable: ${ranges(a.seekable)} Â· buffered: ${ranges(a.buffered)}`,
     `time updates: ${player.timeUpdates}`,
-    `last jump: ${s ? `${s.from.toFixed(1)} → ${s.target.toFixed(1)} = ${s.result === null ? (s.error ? 'error: ' + s.error : 'no result') : s.result.toFixed(1)}${s.waited ? ' (waited)' : ''}` : 'none yet'}`,
+    `last jump: ${s ? `${s.from.toFixed(1)} â†’ ${s.target.toFixed(1)} = ${s.result === null ? (s.error ? 'error: ' + s.error : 'no result') : s.result.toFixed(1)}${s.waited ? ' (waited)' : ''}` : 'none yet'}`,
     `lyrics: ${lyricsLines ? `${lyricsLines.length} lines, on line ${lyricsActive + 1}` : 'not open or not synced'}`,
   ].join('\n');
 }
@@ -1023,12 +1086,12 @@ function screenReport() {
   const tabs = document.getElementById('tabs').getBoundingClientRect();
   const ios = (navigator.userAgent.match(/OS (\d+)_(\d+)/) || []).slice(1).join('.') || 'not iOS';
   return [
-    `iOS ${ios} · home screen app: ${navigator.standalone === true || matchMedia('(display-mode: standalone)').matches ? 'yes' : 'no'}`,
-    `screen ${screen.width}×${screen.height} · window ${innerWidth}×${innerHeight}`,
-    `visual ${Math.round(visualViewport ? visualViewport.height : 0)} · html ${document.documentElement.clientHeight}`,
-    `safe top ${safeTop} · safe bottom ${safeBottom}`,
-    `app ${Math.round(app.top)}→${Math.round(app.bottom)} · tabs end ${Math.round(tabs.bottom)}`,
-    `status bar: ${document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content} · short window: ${document.documentElement.classList.contains('ios-short') ? 'yes' : 'no'}`,
+    `iOS ${ios} Â· home screen app: ${navigator.standalone === true || matchMedia('(display-mode: standalone)').matches ? 'yes' : 'no'}`,
+    `screen ${screen.width}Ã—${screen.height} Â· window ${innerWidth}Ã—${innerHeight}`,
+    `visual ${Math.round(visualViewport ? visualViewport.height : 0)} Â· html ${document.documentElement.clientHeight}`,
+    `safe top ${safeTop} Â· safe bottom ${safeBottom}`,
+    `app ${Math.round(app.top)}â†’${Math.round(app.bottom)} Â· tabs end ${Math.round(tabs.bottom)}`,
+    `status bar: ${document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content} Â· short window: ${document.documentElement.classList.contains('ios-short') ? 'yes' : 'no'}`,
   ].join('\n');
 }
 
@@ -1049,13 +1112,13 @@ async function runImport(files) {
   overlay.innerHTML = `<div class="import-card">
       <h2>Importing music</h2>
       <div class="progress"><div class="bar" id="impBar"></div></div>
-      <p id="impCount">Getting ready…</p>
+      <p id="impCount">Getting readyâ€¦</p>
       <p class="hint ellipsis" id="impName"></p>
       <p class="hint">Keep Encore open until this finishes. If it gets interrupted, choose the same songs again and it picks up where it left off.</p>
       <button class="big-btn secondary" id="impStop">Stop</button>
     </div>`;
   overlay.classList.add('open');
-  $('#impStop').onclick = () => { stop = true; $('#impStop').textContent = 'Stopping…'; };
+  $('#impStop').onclick = () => { stop = true; $('#impStop').textContent = 'Stoppingâ€¦'; };
 
   let wakeLock = null;
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
@@ -1068,7 +1131,7 @@ async function runImport(files) {
     if (now - lastPaint < 100 && done < total) return;
     lastPaint = now;
     $('#impBar').style.width = (total ? (done / total) * 100 : 100) + '%';
-    $('#impCount').textContent = `${done.toLocaleString()} of ${total.toLocaleString()} checked · ${added.toLocaleString()} new`;
+    $('#impCount').textContent = `${done.toLocaleString()} of ${total.toLocaleString()} checked Â· ${added.toLocaleString()} new`;
     $('#impName').textContent = name;
   }, () => stop);
 
@@ -1087,7 +1150,7 @@ async function runImport(files) {
   if (result.outOfSpace) lines.push('<b>Your iPhone ran out of space for Encore.</b> Free up some space, then choose the same songs again to continue.');
   if (result.failed.length) {
     lines.push(`${plural(result.failed.length, 'file')} couldn't be imported:`);
-    lines.push(`<ul class="fail-list">${result.failed.slice(0, 20).map((f) => `<li>${esc(f.name)}</li>`).join('')}${result.failed.length > 20 ? `<li>…and ${result.failed.length - 20} more</li>` : ''}</ul>`);
+    lines.push(`<ul class="fail-list">${result.failed.slice(0, 20).map((f) => `<li>${esc(f.name)}</li>`).join('')}${result.failed.length > 20 ? `<li>â€¦and ${result.failed.length - 20} more</li>` : ''}</ul>`);
   }
   overlay.innerHTML = `<div class="import-card"><h2>${result.stopped ? 'Import stopped' : 'Import finished'}</h2>${lines.map((l) => l.startsWith('<ul') ? l : `<p>${l}</p>`).join('')}<button class="big-btn" id="impDone">Done</button></div>`;
   $('#impDone').onclick = () => overlay.classList.remove('open');
@@ -1148,7 +1211,7 @@ function renderPlayer() {
   $('#npTitle').textContent = t.title;
   $('#npArtist').textContent = t.artist;
   $('#npArtist').dataset.key = t.artistKey;
-  $('#npAlbum').textContent = t.isBook ? (lib.albums.get(t.albumKey) || {}).title || '' : [t.album, t.year].filter(Boolean).join(' · ');
+  $('#npAlbum').textContent = t.isBook ? (lib.albums.get(t.albumKey) || {}).title || '' : [t.album, t.year].filter(Boolean).join(' Â· ');
   $('#npAlbum').dataset.key = t.albumKey;
   np.classList.toggle('book', !!t.isBook); // books: 15-second skip buttons instead of shuffle/repeat
   renderPlayState();
@@ -1395,7 +1458,7 @@ sheet.addEventListener('click', (e) => {
 });
 sheetBackdrop.addEventListener('click', closeSheet);
 
-// ---------- the press-and-hold / ••• menu ----------
+// ---------- the press-and-hold / â€¢â€¢â€¢ menu ----------
 
 function openMenu(type, key, extra = {}) {
   let head, ids, items = [];
@@ -1408,7 +1471,7 @@ function openMenu(type, key, extra = {}) {
     head = { art: t.art, title: t.title, sub: t.artist };
     add('next', 'playNext', 'Play Next', () => { player.playNext(ids, label); toast('Playing next.'); });
     add('last', 'playLast', 'Play Last', () => { player.playLast(ids, label); toast('Added to the end of Up Next.'); });
-    add('pl', 'addList', 'Add to a Playlist…', () => pickPlaylist(ids));
+    add('pl', 'addList', 'Add to a Playlistâ€¦', () => pickPlaylist(ids));
     if (extra.playlist) add('plrm', 'minus', 'Remove from This Playlist', async () => { await pl.removeFromPlaylist(extra.playlist, extra.plIndex); render(); });
     const al = lib.albums.get(t.albumKey);
     if (al) add('album', 'album', 'Go to Album', () => goTo({ view: 'album', key: al.key }));
@@ -1423,7 +1486,7 @@ function openMenu(type, key, extra = {}) {
     head = { art: al.artId, title: al.title, sub: al.show ? al.showKind : al.artistName };
     add('next', 'playNext', 'Play Next', () => { player.playNext(ids, al.title); toast(`${al.title} will play next.`); });
     add('last', 'playLast', 'Play Last', () => { player.playLast(ids, al.title); toast(`${al.title} added to Up Next.`); });
-    add('pl', 'addList', 'Add to a Playlist…', () => pickPlaylist(ids));
+    add('pl', 'addList', 'Add to a Playlistâ€¦', () => pickPlaylist(ids));
     const ar = lib.artists.get(lib.tracks.get(al.trackIds[0]).artistKey);
     if (ar && !(ar.kind && ar.albumKeys.length === 1)) add('artist', ar.kind ? 'musicals' : 'artists', ar.kind ? 'Go to Show' : 'Go to Artist', () => openArtist(ar.key));
     add('editalbum', 'edit', 'Edit Album Details', () => editAlbum(al.key));
@@ -1436,9 +1499,9 @@ function openMenu(type, key, extra = {}) {
     head = { art: a.artId, title: a.name, sub: a.kind || plural(ids.length, 'song'), round: !a.kind };
     add('next', 'playNext', 'Play Next', () => { player.playNext(ids, a.name); toast(`${a.name} will play next.`); });
     add('last', 'playLast', 'Play Last', () => { player.playLast(ids, a.name); toast(`${a.name} added to Up Next.`); });
-    add('pl', 'addList', 'Add to a Playlist…', () => pickPlaylist(ids));
+    add('pl', 'addList', 'Add to a Playlistâ€¦', () => pickPlaylist(ids));
     add('rename', 'edit', a.kind ? 'Rename Show' : 'Rename Artist', () => renameArtist(a.key));
-    if (!a.kind) add('merge', 'artists', 'Merge with Another Artist…', () => mergeArtist(a.key));
+    if (!a.kind) add('merge', 'artists', 'Merge with Another Artistâ€¦', () => mergeArtist(a.key));
   } else if (type === 'playlist') {
     const p = pl.getPlaylist(key);
     if (!p) return;
@@ -1470,7 +1533,7 @@ function openMenuFor(el) {
   openMenu(type, el.dataset.key, extra);
 }
 
-// Open an artist page — or, for a show with one album, that album.
+// Open an artist page â€” or, for a show with one album, that album.
 function openArtist(key) {
   const a = lib.artists.get(key);
   if (!a) return;
@@ -1607,7 +1670,7 @@ function enableSwipeRemove(listEl, onRemove) {
   listEl.addEventListener('pointercancel', end);
 }
 
-// A row in Up Next or an editable playlist: tap to play, drag the ≡ handle, swipe left to remove.
+// A row in Up Next or an editable playlist: tap to play, drag the â‰¡ handle, swipe left to remove.
 function queueRow(t, i, section) {
   return `<div class="qrow" data-act="q-jump" data-sec="${section}" data-i="${i}">
     <div class="qrow-bg">Remove</div>
@@ -1649,7 +1712,7 @@ function renderUpNext() {
       <div class="un-section"><h3>Continue Playing${player.context ? ` from <span class="accent-text">${esc(player.context)}</span>` : ''}</h3></div>
       ${cont.length
         ? `<div class="qlist" id="unCont">${shown.map((id, i) => queueRow(lib.tracks.get(id), i, 'cont')).join('')}</div>
-           ${cont.length > UPNEXT_MAX ? `<p class="hint pad">…and ${(cont.length - UPNEXT_MAX).toLocaleString()} more</p>` : ''}`
+           ${cont.length > UPNEXT_MAX ? `<p class="hint pad">â€¦and ${(cont.length - UPNEXT_MAX).toLocaleString()} more</p>` : ''}`
         : `<p class="hint pad">${player.repeat === 'all' ? 'Repeat is on, so it starts over from the top.' : 'Nothing after this.'}</p>`}
     </div>`;
   hydrateArtIn(upnext);
@@ -1721,11 +1784,11 @@ async function renderLyrics(force = false, mode = null) {
   if (lyricsFor !== t.id) return;
   const v = ly.lyricsView(rec);
   let body;
-  if (mode === 'searching') body = `<div class="ly-empty"><p>Looking up lyrics…</p></div>`;
+  if (mode === 'searching') body = `<div class="ly-empty"><p>Looking up lyricsâ€¦</p></div>`;
   else if (mode === 'edit') {
     body = `<div class="ly-edit">
       <p class="ly-note">Paste or type the lyrics. Lines with times like [01:23.45] will scroll along with the song.</p>
-      <textarea id="lyText" spellcheck="false" placeholder="Lyrics…">${esc(rec ? rec.synced || rec.text || '' : '')}</textarea>
+      <textarea id="lyText" spellcheck="false" placeholder="Lyricsâ€¦">${esc(rec ? rec.synced || rec.text || '' : '')}</textarea>
       <div class="ly-actions"><button class="pill" data-ly="save">Save</button><button class="pill" data-ly="cancel">Cancel</button></div>
     </div>`;
   } else if (!v) {
@@ -1736,10 +1799,10 @@ async function renderLyrics(force = false, mode = null) {
       <div class="ly-actions"><button class="pill" data-ly="find">Find lyrics</button><button class="pill" data-ly="edit">Paste lyrics</button></div>
     </div>`;
   } else if (v.kind === 'instrumental') {
-    body = `<div class="ly-empty"><h2>♪ Instrumental</h2><p>This song has no words.</p></div>`;
+    body = `<div class="ly-empty"><h2>â™ª Instrumental</h2><p>This song has no words.</p></div>`;
   } else if (v.kind === 'synced') {
     lyricsLines = v.lines;
-    body = `<div class="ly-lines">${v.lines.map((l, i) => `<p class="ly-line${l.text ? '' : ' gap'}" data-i="${i}">${esc(l.text) || '♪'}</p>`).join('')}<div class="ly-pad"></div></div>`;
+    body = `<div class="ly-lines">${v.lines.map((l, i) => `<p class="ly-line${l.text ? '' : ' gap'}" data-i="${i}">${esc(l.text) || 'â™ª'}</p>`).join('')}<div class="ly-pad"></div></div>`;
   } else {
     body = `<div class="ly-plain">${esc(v.text)}</div><p class="ly-note">These lyrics aren't time-synced, so they don't scroll by themselves.</p>`;
   }
@@ -1874,18 +1937,18 @@ function updateJobUI() {
   const j = lyricsJob;
   if (!j) return;
   jobBar.innerHTML = j.running
-    ? `<span>Getting lyrics… ${j.done.toLocaleString()} / ${j.total.toLocaleString()} · ${j.found.toLocaleString()} found</span><button data-job="stop">${j.stop ? 'Stopping…' : 'Stop'}</button>`
+    ? `<span>Getting lyricsâ€¦ ${j.done.toLocaleString()} / ${j.total.toLocaleString()} Â· ${j.found.toLocaleString()} found</span><button data-job="stop">${j.stop ? 'Stoppingâ€¦' : 'Stop'}</button>`
     : `<span>Lyrics: found ${j.found.toLocaleString()} of ${j.done.toLocaleString()} checked</span>`;
   jobBar.classList.add('show');
   const line = $('#lyricsLine');
-  if (line) line.textContent = j.running ? `Checking ${j.done.toLocaleString()} of ${j.total.toLocaleString()}…` : line.textContent;
+  if (line) line.textContent = j.running ? `Checking ${j.done.toLocaleString()} of ${j.total.toLocaleString()}â€¦` : line.textContent;
 }
 jobBar.addEventListener('click', (e) => { if (e.target.closest('[data-job="stop"]') && lyricsJob) { lyricsJob.stop = true; updateJobUI(); } });
 
 // ---------- fixing the library by hand ----------
 // Everything here is saved in `overrides` (and so in backups):
-//   tracks[srcKey]   — edited song details        artistMerge[fromKey] = intoKey
-//   artistNames[key] — renamed artists             shows[albumTitleKey] = true | false
+//   tracks[srcKey]   â€” edited song details        artistMerge[fromKey] = intoKey
+//   artistNames[key] â€” renamed artists             shows[albumTitleKey] = true | false
 
 const EDIT_FIELDS = ['title', 'artist', 'albumArtist', 'album', 'trackNo', 'discNo', 'year', 'genre'];
 
@@ -2001,7 +2064,7 @@ function mergeArtist(key) {
       || '<p class="hint pad">No matching artists.</p>';
   };
   openSheet(`
-    <div class="sheet-title">Merge "${esc(a.name)}" into…</div>
+    <div class="sheet-title">Merge "${esc(a.name)}" intoâ€¦</div>
     <div class="sheet-group"><div class="search-box in-sheet">${icons.search}<input id="mergeSearch" type="search" placeholder="Find an artist" autocomplete="off"></div>
       <div id="mergeList">${rows('')}</div></div>
     <div class="sheet-group"><button class="sheet-item cancel" data-pick="cancel">Cancel</button></div>`, async (pick) => {
@@ -2073,7 +2136,7 @@ document.addEventListener('click', (e) => {
   if (!el) return;
   const act = el.dataset.act;
   const list = page().list || [];
-  const label = titleOf(page()); // shown as "Continue Playing from …" in Up Next
+  const label = titleOf(page()); // shown as "Continue Playing from â€¦" in Up Next
   switch (act) {
     case 'back': back(); break;
     case 'settings': if (page().view !== 'settings') push({ view: 'settings' }); break;
@@ -2166,7 +2229,7 @@ seek.addEventListener('change', () => { player.seek(+seek.value); scrubbing = fa
 
 player.addEventListener('change', () => { renderPlayer(); renderTime(); renderUpNext(); updateLyricsButton(); renderLyrics(); });
 player.addEventListener('time', () => syncLyrics());
-// Backup clock: while Now Playing or lyrics are open, refresh the bar and lyrics 4× a second
+// Backup clock: while Now Playing or lyrics are open, refresh the bar and lyrics 4Ã— a second
 // even if iOS is slow to report time changes.
 setInterval(() => {
   if (!player.current || player.audio.paused) return;
@@ -2205,7 +2268,7 @@ function registerServiceWorker() {
     // check for a newer version whenever the app comes back to the foreground with internet
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && navigator.onLine) reg.update().catch(() => {}); });
   }).catch((err) => console.warn('Offline support unavailable', err));
-  // Reload only when the user tapped Update — not when offline support is first installed.
+  // Reload only when the user tapped Update â€” not when offline support is first installed.
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (updateRequested) { updateRequested = false; location.reload(); } });
 }
 let updateRequested = false;
