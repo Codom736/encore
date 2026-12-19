@@ -10,7 +10,7 @@ import { makeBackup, restoreBackup } from './backup.js';
 import { PERIODS, loadHistory, computeStats, libraryStats, wrappedYears, computeWrapped } from './stats.js';
 import * as ly from './lyrics.js';
 
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.4.2';
 
 // ---------- state ----------
 
@@ -998,7 +998,7 @@ function playbackReport() {
     `song: ${t ? t.title : 'nothing loaded'}`,
     `mode: ${info.mode || loadMode()} · ${info.type || '?'} · ${info.size ? fmtBytes(info.size) : '?'}`,
     `state: ${a.paused ? 'paused' : 'playing'} · ready ${a.readyState} · network ${a.networkState}${a.error ? ` · error ${a.error.code}` : ''}`,
-    `position: ${(a.currentTime || 0).toFixed(1)} of ${Number.isFinite(a.duration) ? a.duration.toFixed(1) : String(a.duration)}`,
+    `position: ${(a.currentTime || 0).toFixed(1)} of ${Number.isFinite(a.duration) ? a.duration.toFixed(1) : String(a.duration)}${player.pendingResume != null ? ` · will start at ${player.pendingResume.toFixed(1)}` : ''}${a.muted ? ' · muted' : ''}`,
     `seekable: ${ranges(a.seekable)} · buffered: ${ranges(a.buffered)}`,
     `time updates: ${player.timeUpdates}`,
     `last jump: ${s ? `${s.from.toFixed(1)} → ${s.target.toFixed(1)} = ${s.result === null ? (s.error ? 'error: ' + s.error : 'no result') : s.result.toFixed(1)}${s.waited ? ' (waited)' : ''}` : 'none yet'}`,
@@ -1183,7 +1183,7 @@ let scrubbing = false;
 function renderTime() {
   const a = player.audio;
   const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : (player.current?.duration || 0);
-  const pos = a.currentTime || 0;
+  const pos = player.position; // includes a spot waiting to resume
   const pct = dur ? (pos / dur) * 100 : 0;
   $('#miniProgress').style.width = pct + '%';
   if (scrubbing) return;
@@ -1197,6 +1197,7 @@ function renderTime() {
 
 function openNowPlaying() {
   if (!player.current) return;
+  renderTime();
   np.classList.add('open');
   np.style.transform = '';
 }
@@ -1743,7 +1744,7 @@ async function renderLyrics(force = false, mode = null) {
 // Light up the line being sung and keep it in view.
 function syncLyrics(jump = false) {
   if (!lyricsLines || !lyricsEl.classList.contains('open')) return;
-  const now = (player.audio.currentTime || 0) + 0.3;
+  const now = player.position + 0.3;
   let i = -1;
   for (let k = 0; k < lyricsLines.length && lyricsLines[k].t <= now; k++) i = k;
   if (i === lyricsActive && !jump) return;
@@ -1910,10 +1911,10 @@ document.addEventListener('click', (e) => {
     case 'q-jump': if (el.closest('#content')) player.playList(list, +el.dataset.i, { label }); break; // editable playlist rows
     case 'backup-save': saveBackup(); break;
     case 'lyrics-all': getAllLyrics(); break;
-    case 'diag-jump': if (player.current) player.seek((player.audio.currentTime || 0) + 30); break;
+    case 'diag-jump': if (player.current) player.seek(player.position + 30); break;
     case 'diag-mode': {
       setLoadMode(loadMode() === 'memory' ? 'stored' : 'memory');
-      if (player.current) player.load(!player.audio.paused, player.audio.currentTime || 0); // reload the song the new way
+      if (player.current) player.load(!player.audio.paused, player.position); // reload the song the new way
       toast(`Loading mode: ${loadMode() === 'memory' ? 'copy in memory' : 'straight from storage'}.`);
       break;
     }
@@ -1978,7 +1979,7 @@ seek.addEventListener('input', () => {
 });
 seek.addEventListener('change', () => { player.seek(+seek.value); scrubbing = false; renderTime(); });
 
-player.addEventListener('change', () => { renderPlayer(); renderUpNext(); updateLyricsButton(); renderLyrics(); });
+player.addEventListener('change', () => { renderPlayer(); renderTime(); renderUpNext(); updateLyricsButton(); renderLyrics(); });
 player.addEventListener('time', () => syncLyrics());
 // Backup clock: while Now Playing or lyrics are open, refresh the bar and lyrics 4× a second
 // even if iOS is slow to report time changes.

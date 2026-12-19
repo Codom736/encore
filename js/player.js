@@ -99,6 +99,8 @@ export class Player extends EventTarget {
     this.saveBookSpot();
     this.finishListen();
     this.loaded = null;
+    this.pendingResume = null;
+    this.audio.muted = false;
     if (!track) { this.emit('change'); return; }
     const token = ++this.loadToken;
     this.emit('change');
@@ -123,7 +125,26 @@ export class Player extends EventTarget {
     this.loaded = track;
     this.listen = { trackId: track.id, isBook: !!track.isBook, ms: 0, counted: false, lastTime: resumeAt, pendingMs: 0 };
     if ('mediaSession' in navigator) this.applyMediaHandlers();
-    if (resumeAt) this.seek(resumeAt);
+    // Starting partway in (after reopening the app, or resuming a book): iOS accepts a jump
+    // made before the song is actually playing, reports the new time, then plays from the
+    // start anyway — and the time bar stays wrong for the rest of the song. So remember the
+    // spot, and jump only once the song is really playing, muted for that first instant.
+    if (resumeAt > 0.5) {
+      this.pendingResume = resumeAt;
+      this.audio.muted = true;
+      const resume = () => {
+        if (token !== this.loadToken) return;
+        const target = this.pendingResume;
+        this.pendingResume = null;
+        const unmute = () => { if (token === this.loadToken) this.audio.muted = false; };
+        if (target == null) { unmute(); return; }
+        this.audio.addEventListener('seeked', unmute, { once: true });
+        setTimeout(unmute, 1500); // never stay muted, even if iOS doesn't report the jump
+        this.seekNow(target);
+      };
+      this.audio.addEventListener('playing', resume, { once: true });
+      this.emit('time'); // show the saved spot on the time bar right away
+    }
     this.updateMediaSession();
     if (autoplay) this.audio.play().catch((err) => { console.warn('Play was blocked', err); this.emit('state'); });
     this.save();
@@ -137,7 +158,7 @@ export class Player extends EventTarget {
   }
   play() {
     if (!this.current) return;
-    if (!this.objectUrl) { this.load(true, this.audio.currentTime || 0); return; }
+    if (!this.objectUrl) { this.load(true, this.position); return; }
     this.audio.play().catch(() => this.emit('state'));
   }
   pause() { this.audio.pause(); }
@@ -169,8 +190,12 @@ export class Player extends EventTarget {
 
   prev() {
     if (!this.current) return;
-    const restart = () => { this.audio.currentTime = 0; this.play(); };
-    if (this.audio.currentTime > 3) { restart(); return; }
+    const restart = () => {
+      if (this.pendingResume != null) { this.pendingResume = 0; this.emit('time'); }
+      else this.audio.currentTime = 0;
+      this.play();
+    };
+    if (this.position > 3) { restart(); return; }
     if (this.fromUpNext) {
       // Step back out of the queued song to the album song that was playing before it.
       if (this.index >= 0 && this.queue[this.index]) {
@@ -190,9 +215,25 @@ export class Player extends EventTarget {
     } else restart();
   }
 
-  // Jump to a time. If the song isn't ready to jump yet, do it as soon as it is.
+  // Where the song is (or where it will start, if it's waiting to resume).
+  get position() { return this.pendingResume != null ? this.pendingResume : (this.audio.currentTime || 0); }
+
+  // Jump to a time. Before a resumed song starts, this just moves where it will start.
   seek(seconds) {
     if (!Number.isFinite(seconds)) return;
+    if (this.pendingResume != null) {
+      const dur = (this.current && this.current.duration) || Infinity;
+      this.pendingResume = Math.max(0, Math.min(seconds, dur - 0.5));
+      this.lastSeek = { target: this.pendingResume, from: this.pendingResume, result: null, error: null, waited: true };
+      this.emit('time');
+      this.save();
+      return;
+    }
+    this.seekNow(seconds);
+  }
+
+  // If the song isn't ready to jump yet, do it as soon as it is.
+  seekNow(seconds) {
     const a = this.audio;
     const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : null;
     const target = Math.max(0, dur ? Math.min(seconds, dur - 0.2) : seconds);
@@ -208,7 +249,7 @@ export class Player extends EventTarget {
 
   skip(seconds) {
     if (!this.current) return;
-    this.seek((this.audio.currentTime || 0) + seconds);
+    this.seek(this.position + seconds);
     this.updatePosition();
   }
 
@@ -301,7 +342,7 @@ export class Player extends EventTarget {
       localStorage.setItem(STATE_KEY, JSON.stringify({
         queue: this.queue, original: this.original, index: this.index, upNext: this.upNext,
         nowId: this.nowId, fromUpNext: this.fromUpNext, context: this.context,
-        shuffle: this.shuffle, repeat: this.repeat, time: this.audio.currentTime || 0,
+        shuffle: this.shuffle, repeat: this.repeat, time: this.position,
       }));
     } catch { /* storage full: not critical */ }
   }
@@ -379,7 +420,7 @@ export class Player extends EventTarget {
   saveBookSpot() {
     const t = this.loaded;
     if (!t || !t.isBook || this.audio.src === SILENCE || this.audio.ended) return;
-    const time = this.audio.currentTime || 0;
+    const time = this.position;
     const book = this.lib().albums.get(t.albumKey);
     if (time < 1 && book && book.trackIds[0] === t.id) return; // don't overwrite a saved spot with "start"
     setBookSpot(t.albumKey, { trackId: t.id, time, finished: false });
