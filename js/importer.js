@@ -126,6 +126,12 @@ export async function saveArt(blob) {
   try { return await job; } finally { artInFlight.delete(id); }
 }
 
+// A picture you chose from Photos/Files: cropped square and shrunk (phone photos are huge).
+export async function saveImageFile(file) {
+  const square = await makeThumbnail(file, 1000);
+  return square ? saveArt(square) : null;
+}
+
 function hash(bytes) {
   let h = 0x811c9dc5;
   for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193); }

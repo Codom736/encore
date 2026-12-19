@@ -63,6 +63,13 @@ Songs already imported are skipped and only the new ones are copied.
   while you scroll, and the next one pushes it away
 - Albums gets the A–Z strip too
 
+## 1.7
+- Get Album Artwork (album page link, hold/••• menu, or tap an empty cover): pick from covers
+  found in Apple's iTunes catalog and MusicBrainz, search with other words, or choose a photo
+- Settings → Get all missing artwork: fills in every album without a cover, about 3 s per album
+- Picked covers are remembered per file (overrides.art / artUrls) and re-downloaded after a restore;
+  undo in Settings → Your library fixes
+
 ## Testing on the PC
 `powershell -ExecutionPolicy Bypass -File tools\serve.ps1`, then open http://localhost:8123/.
 When any app file changes, bump `VERSION` in `sw.js` so phones pick up the update.

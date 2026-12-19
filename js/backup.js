@@ -102,7 +102,7 @@ export async function restoreBackup(data, lib) {
   // and the deleted-songs list. Choices already made here win over the backup's.
   const overrides = (await db.get('kv', 'overrides')) || {};
   const from = data.overrides || {};
-  for (const k of ['albums', 'shows', 'artistMerge', 'mergeLabels', 'artistNames', 'tracks']) overrides[k] = { ...(from[k] || {}), ...(overrides[k] || {}) };
+  for (const k of ['albums', 'shows', 'artistMerge', 'mergeLabels', 'artistNames', 'tracks', 'art', 'artUrls']) overrides[k] = { ...(from[k] || {}), ...(overrides[k] || {}) };
   await db.put('kv', overrides, 'overrides');
   const deleted = new Set([...((await db.get('kv', 'deletedKeys')) || []), ...(data.deletedKeys || [])]);
   await db.put('kv', [...deleted], 'deletedKeys');

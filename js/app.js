@@ -2,7 +2,8 @@
 
 import * as db from './db.js';
 import { buildLibrary, search, sortLetter, mergedKey } from './library.js';
-import { importFiles, sourceKey } from './importer.js';
+import { importFiles, sourceKey, saveImageFile } from './importer.js';
+import * as aw from './artwork.js';
 import { Player, getBookSpots, setBookSpot, loadMode, setLoadMode } from './player.js';
 import { icons } from './icons.js';
 import * as pl from './playlists.js';
@@ -10,7 +11,7 @@ import { makeBackup, restoreBackup } from './backup.js';
 import { PERIODS, loadHistory, computeStats, libraryStats, wrappedYears, computeWrapped } from './stats.js';
 import * as ly from './lyrics.js';
 
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.7.0';
 
 // ---------- state ----------
 
@@ -890,7 +891,7 @@ function viewAlbum(p) {
   const artistKey = lib.tracks.get(al.trackIds[0]).artistKey;
   content.innerHTML = `
     <div class="album-head">
-      <div class="zoomable" data-act="zoom-art" data-art="${al.artId || ''}">${artTag(al.artId, 'hero-sq')}</div>
+      <div class="zoomable" ${al.artId ? `data-act="zoom-art" data-art="${al.artId}"` : `data-act="get-art" data-key="${esc(al.key)}"`}>${artTag(al.artId, 'hero-sq')}</div>
       <h1 class="album-title">${esc(al.title)}</h1>
       <button class="album-artist" data-act="artist" data-key="${esc(artistKey)}">${esc(al.show || al.artistName)}</button>
       <div class="hint">${[al.showKind, al.show ? '' : al.genre, al.year].filter(Boolean).map(esc).join(' · ')}</div>
@@ -899,6 +900,7 @@ function viewAlbum(p) {
     <div class="tracks">${rows}</div>
     <p class="hint pad">${plural(al.trackIds.length, 'song')}, ${fmtLong(al.duration)}</p>
     <div class="move-box">
+      <button class="link-btn" data-act="get-art" data-key="${esc(al.key)}">${al.artId ? 'Change album artwork' : 'No cover? Get album artwork'}</button>
       <button class="link-btn" data-act="edit-album" data-key="${esc(al.key)}">Edit album details</button>
       <button class="link-btn" data-act="toggle-musical" data-key="${esc(al.key)}">${al.show ? 'Not a musical? Move back to its artists' : 'Is this a musical or soundtrack? Mark as musical'}</button>
       <button class="link-btn" data-act="move-book" data-key="${esc(al.key)}">Is this an audiobook? Move to Audiobooks</button>
@@ -940,6 +942,13 @@ async function viewSettings() {
       <p class="hint">Downloads lyrics from LRCLIB, a free lyrics library, and saves them for offline. Only each song's title, artist, album and length are sent.</p>
       <button class="big-btn secondary" data-act="lyrics-all">${icons.lyrics}<span>${lyricsJob && lyricsJob.running ? 'Getting lyrics…' : 'Get all lyrics'}</span></button>
       <p class="hint" id="lyricsMissingLine"></p>
+    </div>
+    <div class="panel">
+      <h2>Album artwork</h2>
+      <p class="hint" id="artLine">${artJob && artJob.running ? `Checking ${artJob.done.toLocaleString()} of ${artJob.total.toLocaleString()}…` : (() => { const n = lib.albumList.filter((al) => !al.artId).length; return n ? `${plural(n, 'album')} ${n === 1 ? 'has' : 'have'} no artwork.` : 'Every album has artwork.'; })()}</p>
+      <p class="hint">Finds covers in Apple's iTunes catalog and the MusicBrainz music database. Only each album's title and artist are sent. To pick a cover yourself, use <b>Get album artwork</b> on the album's page.</p>
+      <button class="big-btn secondary" data-act="art-all">${icons.album}<span>${artJob && artJob.running ? 'Getting artwork…' : 'Get all missing artwork'}</span></button>
+      <p class="hint" id="artMissingLine"></p>
     </div>
     <div class="panel">
       <h2>Backup</h2>
@@ -998,6 +1007,11 @@ async function viewSettings() {
     const n = lib.songList.filter((id) => id in m).length;
     const el = $('#lyricsMissingLine');
     if (el && n) el.innerHTML = `${plural(n, 'song')} weren't found last time. <button class="link-btn inline" data-act="lyrics-retry">Try those again</button>`;
+  });
+  db.get('kv', 'artMissing').then((m) => {
+    const n = lib.albumList.filter((al) => !al.artId && m && al.key in m).length;
+    const el = $('#artMissingLine');
+    if (el && n) el.innerHTML = `${plural(n, 'album')} weren't found last time. <button class="link-btn inline" data-act="art-retry">Try those again</button>`;
   });
 }
 
@@ -1175,8 +1189,15 @@ async function reloadLibrary() {
   await pl.loadPlaylists();
   // Your "Edit song details" changes, matched by file so they survive a re-import.
   const edits = overrides.tracks || {};
+  // Covers you picked with "Get Album Artwork" (only if the picture is on this phone;
+  // after restoring a backup, "Get all missing artwork" downloads them again).
+  const chosenArt = overrides.art || {};
+  const artKeys = Object.keys(chosenArt).length ? new Set(await db.keys('art')) : new Set();
   for (const t of all) {
-    const e = edits[t.srcKey || sourceKey(t.fileName, t.size)];
+    const k = t.srcKey || sourceKey(t.fileName, t.size);
+    const a = chosenArt[k];
+    if (a && artKeys.has(a)) { t.fileArtId = t.artId; t.artId = a; }
+    const e = edits[k];
     if (!e) continue;
     t.orig = Object.fromEntries(EDIT_FIELDS.map((f) => [f, t[f]]));
     Object.assign(t, e);
@@ -1489,6 +1510,7 @@ function openMenu(type, key, extra = {}) {
     add('pl', 'addList', 'Add to a Playlist…', () => pickPlaylist(ids));
     const ar = lib.artists.get(lib.tracks.get(al.trackIds[0]).artistKey);
     if (ar && !(ar.kind && ar.albumKeys.length === 1)) add('artist', ar.kind ? 'musicals' : 'artists', ar.kind ? 'Go to Show' : 'Go to Artist', () => openArtist(ar.key));
+    add('art', 'album', al.artId ? 'Change Album Artwork' : 'Get Album Artwork', () => pickArtwork(al.key));
     add('editalbum', 'edit', 'Edit Album Details', () => editAlbum(al.key));
     add('musical', 'musicals', al.show ? 'Not a Musical' : 'Mark as Musical', () => toggleMusical(al.key));
     add('del', 'trash', 'Delete Album from Encore', () => deleteFromEncore(ids, `the album "${al.title}"`), 'danger');
@@ -1898,6 +1920,7 @@ let lyricsJob = null;
 
 async function getAllLyrics() {
   if (lyricsJob && lyricsJob.running) return;
+  if (artJob && artJob.running) { alert('Artwork is still downloading. Try again when it finishes.'); return; }
   if (!navigator.onLine) { alert("You're offline. Connect to the internet (Wi-Fi is best) and try again."); return; }
   const have = await ly.lyricsIds();
   const missing = await ly.missingMap();
@@ -1943,7 +1966,188 @@ function updateJobUI() {
   const line = $('#lyricsLine');
   if (line) line.textContent = j.running ? `Checking ${j.done.toLocaleString()} of ${j.total.toLocaleString()}…` : line.textContent;
 }
-jobBar.addEventListener('click', (e) => { if (e.target.closest('[data-job="stop"]') && lyricsJob) { lyricsJob.stop = true; updateJobUI(); } });
+jobBar.addEventListener('click', (e) => {
+  if (!e.target.closest('[data-job="stop"]')) return;
+  if (lyricsJob && lyricsJob.running) { lyricsJob.stop = true; updateJobUI(); }
+  if (artJob && artJob.running) { artJob.stop = true; updateArtJobUI(); }
+});
+
+// ---------- album artwork ----------
+// Covers you pick are saved like embedded art and remembered per file in
+// overrides.art[srcKey] = artId, with overrides.artUrls[artId] = where it came from,
+// so a restored backup can download the same cover again.
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const trackKey = (t) => t.srcKey || sourceKey(t.fileName, t.size);
+
+function rememberAlbumArt(al, artId, url) {
+  overrides.art ||= {};
+  overrides.artUrls ||= {};
+  for (const id of al.trackIds) { const t = lib.tracks.get(id); if (t) overrides.art[trackKey(t)] = artId; }
+  if (url) overrides.artUrls[artId] = url;
+}
+
+function knownCoverUrl(al) {
+  for (const id of al.trackIds) {
+    const t = lib.tracks.get(id);
+    const a = t && (overrides.art || {})[trackKey(t)];
+    if (a && (overrides.artUrls || {})[a]) return overrides.artUrls[a];
+  }
+  return null;
+}
+
+let artPickFor = null;
+function pickArtwork(key, term) {
+  const al = lib.albums.get(key);
+  if (!al) return;
+  artPickFor = key;
+  const changed = al.trackIds.some((id) => (lib.tracks.get(id) || {}).fileArtId !== undefined);
+  let results = [];
+  openSheet(`
+    <div class="sheet-title">Artwork for “${esc(al.title)}”</div>
+    <div class="sheet-group" id="artChoices"><p class="hint pad">${navigator.onLine ? 'Searching…' : "You're offline. Connect to the internet to search, or choose a photo."}</p></div>
+    <div class="sheet-group">
+      <button class="sheet-item" data-pick="search">${icons.search}<span>Search with Different Words…</span></button>
+      <label class="sheet-item">${icons.folder}<span>Choose a Photo…</span><input type="file" id="artPhoto" accept="image/*" hidden></label>
+      ${changed ? `<button class="sheet-item" data-pick="file-art">${icons.sync}<span>Use the Artwork from the Files</span></button>` : ''}
+    </div>
+    <div class="sheet-group"><button class="sheet-item cancel" data-pick="cancel">Cancel</button></div>`, async (pick) => {
+    artPickFor = null;
+    if (pick === 'search') {
+      const words = prompt('Search for:', term || [al.show ? '' : al.artistName, aw.cleanTitle(al.title)].filter(Boolean).join(' '));
+      if (words && words.trim()) pickArtwork(key, words.trim());
+    } else if (pick === 'file-art') {
+      for (const id of al.trackIds) { const t = lib.tracks.get(id); if (t && overrides.art) delete overrides.art[trackKey(t)]; }
+      await saveOverrides('Back to the artwork from the files.');
+    } else if (/^c\d+$/.test(pick)) {
+      const c = results[+pick.slice(1)];
+      if (!c) return;
+      toast('Downloading artwork…');
+      try {
+        const got = await aw.downloadChoice(c);
+        if (!got) { alert("That cover couldn't be downloaded. Try another one."); return; }
+        rememberAlbumArt(al, got.id, got.url);
+        await saveOverrides('Artwork saved.');
+      } catch {
+        alert("Couldn't download the cover. Check your internet connection and try again.");
+      }
+    }
+  });
+
+  const photo = $('#artPhoto');
+  photo.addEventListener('change', async () => {
+    const file = photo.files[0];
+    photo.value = '';
+    artPickFor = null;
+    closeSheet();
+    if (!file) return;
+    const id = await saveImageFile(file);
+    if (!id) { alert("That picture couldn't be opened. Try a JPEG or PNG."); return; }
+    rememberAlbumArt(al, id, null);
+    await saveOverrides('Artwork saved.');
+  });
+
+  if (!navigator.onLine) return;
+  aw.searchCovers(al, term).then((list) => {
+    // best matches first, the rest in the order the catalogs gave them
+    results = list.map((c, i) => ({ c, i, s: aw.matchScore(c, al) })).sort((a, b) => b.s - a.s || a.i - b.i).map((x) => x.c);
+    return results.length
+      ? `<div class="art-choices">${results.map((c, i) => `<button class="art-choice" data-pick="c${i}">
+          <img src="${esc(c.preview)}" alt="">
+          <span class="ac-title">${esc(c.title)}</span>
+          <span class="ac-sub">${esc([c.artist, c.year].filter(Boolean).join(' · '))}</span></button>`).join('')}</div>
+        <p class="hint pad">Tap the right cover.</p>`
+      : '<p class="hint pad">No covers found. Try different words, or choose a photo.</p>';
+  }, () => "<p class=\"hint pad\">Couldn't reach the artwork services. Check your internet connection.</p>").then((html) => {
+    const box = $('#artChoices');
+    if (artPickFor !== key || !box) return;
+    box.innerHTML = html;
+    // MusicBrainz entries without a cover just disappear
+    for (const img of box.querySelectorAll('img')) img.addEventListener('error', () => img.closest('.art-choice').remove());
+  });
+}
+
+// "Get all missing artwork": one album at a time, slowly (Apple allows about 20 searches a minute).
+let artJob = null;
+
+async function getAllArtwork() {
+  if (artJob && artJob.running) return;
+  if (lyricsJob && lyricsJob.running) { alert('Lyrics are still downloading. Try again when they finish.'); return; }
+  if (!navigator.onLine) { alert("You're offline. Connect to the internet (Wi-Fi is best) and try again."); return; }
+  const missing = (await db.get('kv', 'artMissing')) || {};
+  const todo = lib.albumList.filter((al) => !al.artId && !(al.key in missing));
+  if (!todo.length) {
+    alert(lib.albumList.some((al) => !al.artId) ? "Every album without a cover has already been checked. Albums that weren't found can be tried again from Settings, or pick a cover on the album's page." : 'Every album already has artwork.');
+    return;
+  }
+  const minutes = Math.max(1, Math.round(todo.length * 3.3 / 60));
+  if (!confirm(`Look for covers for ${plural(todo.length, 'album')}?\n\nThis uses the internet, so make sure you're on Wi-Fi. It takes about ${plural(minutes, 'minute')} and runs while you use Encore; keep the app open. If it stops, run it again and it picks up where it left off.`)) return;
+  artJob = { running: true, stop: false, done: 0, total: todo.length, found: 0, errors: 0 };
+  let wake = null;
+  try { wake = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
+  updateArtJobUI();
+  let unsaved = 0;
+  for (let i = 0; i < todo.length; i++) {
+    if (artJob.stop) break;
+    const al = todo[i];
+    let got = null;
+    let busy = false; // MusicBrainz didn't answer, so try this album again next time
+    try {
+      const known = knownCoverUrl(al); // picked before, e.g. before restoring a backup
+      if (known) { const id = await aw.downloadCover(known); if (id) got = { id, url: known }; }
+      if (!got) {
+        const c = aw.bestMatch(await aw.searchITunes(al, 10), al);
+        if (c) got = await aw.downloadChoice(c);
+        if (!got) {
+          await wait(1100); // MusicBrainz asks for at most one search a second
+          try {
+            const m = aw.bestMatch(await aw.searchMusicBrainz(al, 6), al);
+            if (m) got = await aw.downloadChoice(m);
+          } catch { busy = navigator.onLine; if (!busy) throw new Error('offline'); }
+        }
+      }
+      artJob.errors = 0;
+    } catch (e) {
+      artJob.errors++;
+      if (!navigator.onLine || artJob.errors >= 3) { artJob.failed = true; break; }
+      await wait(e.status === 403 || e.status === 429 ? 60000 : 5000); // asked to slow down
+      i--; // try this album again
+      continue;
+    }
+    if (got) {
+      rememberAlbumArt(al, got.id, got.url);
+      artJob.found++;
+      unsaved++;
+      if (unsaved >= 20) { await saveOverrides(); unsaved = 0; } // show covers as they arrive
+      else await db.put('kv', overrides, 'overrides');
+    } else if (!busy) {
+      missing[al.key] = Date.now();
+      await db.put('kv', missing, 'artMissing');
+    }
+    artJob.done++;
+    updateArtJobUI();
+    if (i < todo.length - 1 && !artJob.stop) await wait(3000);
+  }
+  try { await wake?.release(); } catch { /* ignore */ }
+  artJob.running = false;
+  if (unsaved) await saveOverrides();
+  updateArtJobUI();
+  toast(artJob.failed ? `Stopped: lost connection to the artwork services. Found ${plural(artJob.found, 'cover')} so far.`
+    : `Done. Found ${plural(artJob.found, 'cover')}.`);
+  setTimeout(() => { if (!artJob.running) jobBar.classList.remove('show'); }, 2500);
+  if (page().view === 'settings') render();
+}
+
+function updateArtJobUI() {
+  const j = artJob;
+  if (!j) return;
+  jobBar.innerHTML = j.running
+    ? `<span>Getting artwork… ${j.done.toLocaleString()} / ${j.total.toLocaleString()} · ${j.found.toLocaleString()} found</span><button data-job="stop">${j.stop ? 'Stopping…' : 'Stop'}</button>`
+    : `<span>Artwork: found ${j.found.toLocaleString()} of ${j.done.toLocaleString()} checked</span>`;
+  jobBar.classList.add('show');
+  const line = $('#artLine');
+  if (line && j.running) line.textContent = `Checking ${j.done.toLocaleString()} of ${j.total.toLocaleString()}…`;
+}
 
 // ---------- fixing the library by hand ----------
 // Everything here is saved in `overrides` (and so in backups):
@@ -2089,14 +2293,16 @@ function fixesPanel() {
   const names = Object.entries(overrides.artistNames || {});
   const edits = Object.keys(overrides.tracks || {}).length;
   const shows = Object.keys(overrides.shows || {}).length;
+  const artAlbums = new Set([...lib.tracks.values()].filter((t) => t.fileArtId !== undefined).map((t) => t.albumKey)).size;
   const nameOf = (k) => (lib.artists.get(k) || {}).name || k.replace(/^ar:/, '');
-  if (!merges.length && !names.length && !edits && !shows) return '';
+  if (!merges.length && !names.length && !edits && !shows && !artAlbums) return '';
   return `<div class="panel">
     <h2>Your library fixes</h2>
     ${merges.map(([from, into]) => `<div class="fix-row"><span>Merged <b>${esc((overrides.mergeLabels || {})[from] || from.replace(/^ar:/, ''))}</b> into <b>${esc(nameOf(into))}</b></span><button class="link-btn" data-act="undo-merge" data-key="${esc(from)}">Undo</button></div>`).join('')}
     ${names.map(([k, n]) => `<div class="fix-row"><span>Renamed to <b>${esc(n)}</b></span><button class="link-btn" data-act="undo-rename" data-key="${esc(k)}">Undo</button></div>`).join('')}
     ${edits ? `<div class="fix-row"><span>${plural(edits, 'song')} with edited details</span><button class="link-btn" data-act="undo-edits">Undo all</button></div>` : ''}
     ${shows ? `<div class="fix-row"><span>${plural(shows, 'album')} marked or unmarked as musicals</span><button class="link-btn" data-act="undo-shows">Undo all</button></div>` : ''}
+    ${artAlbums ? `<div class="fix-row"><span>${plural(artAlbums, 'album')} with new artwork</span><button class="link-btn" data-act="undo-art">Undo all</button></div>` : ''}
   </div>`;
 }
 
@@ -2119,7 +2325,7 @@ async function deleteFromEncore(ids, what) {
   await pl.dropMissingTracks(valid);
   player.forget(valid);
   // Remove album art nothing uses anymore.
-  const used = new Set([...lib.tracks.values()].map((t) => t.artId).filter(Boolean));
+  const used = new Set([...lib.tracks.values()].flatMap((t) => [t.artId, t.fileArtId]).filter(Boolean));
   const unused = (await db.keys('art')).filter((k) => !used.has(k));
   await db.deleteKeys('art', unused);
   for (const k of unused) { const u = thumbUrls.get(k); if (u) URL.revokeObjectURL(u); thumbUrls.delete(k); thumbJobs.delete(k); }
@@ -2182,6 +2388,10 @@ document.addEventListener('click', (e) => {
     case 'play-all': player.playList(list, 0, { label }); break;
     case 'shuffle-all': player.playList(list, -1, { shuffle: true, label }); break;
     case 'zoom-art': openZoom(el.dataset.art); break;
+    case 'get-art': pickArtwork(el.dataset.key); break;
+    case 'art-all': getAllArtwork(); break;
+    case 'art-retry': db.put('kv', {}, 'artMissing').then(() => { render(); getAllArtwork(); }); break;
+    case 'undo-art': if (confirm('Go back to the artwork from the files for every album you changed?')) { overrides.art = {}; saveOverrides('Artwork changes undone.'); } break;
     case 'wipe': wipeLibrary(); break;
   }
 });

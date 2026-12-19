@@ -117,6 +117,14 @@ img.art { transition: opacity 0.2s; }
 }
 .scrubber .dim { opacity: 0.35; }
 
+/* artwork picker */
+.art-choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 10px; padding: 12px; }
+.art-choice { display: flex; flex-direction: column; align-items: stretch; text-align: left; min-width: 0; }
+.art-choice img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; background: var(--surface-2); }
+.art-choice:active { opacity: 0.6; }
+.ac-title, .ac-sub { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 4px; }
+.ac-sub { color: var(--text-2); margin-top: 1px; }
+
 /* letter headings in long lists; the current one stays pinned at the top */
 .letter-head, .letter-pin {
   height: 28px; display: flex; align-items: center; padding: 0 16px;
