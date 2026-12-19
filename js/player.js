@@ -138,8 +138,17 @@ export class Player extends EventTarget {
         this.pendingResume = null;
         const unmute = () => { if (token === this.loadToken) this.audio.muted = false; };
         if (target == null) { unmute(); return; }
+        // Unmute on whichever comes first: iOS confirming the jump, or the song reporting any
+        // progress at all. (Not a timer: with the screen locked iOS barely runs timers, which
+        // once left a song playing silently.)
         this.audio.addEventListener('seeked', unmute, { once: true });
-        setTimeout(unmute, 1500); // never stay muted, even if iOS doesn't report the jump
+        let ticks = 0;
+        const onTick = () => {
+          ticks++;
+          if (Math.abs(this.audio.currentTime - target) < 3 || ticks >= 5) { unmute(); this.audio.removeEventListener('timeupdate', onTick); }
+        };
+        this.audio.addEventListener('timeupdate', onTick);
+        setTimeout(unmute, 1500);
         this.seekNow(target);
       };
       this.audio.addEventListener('playing', resume, { once: true });
@@ -383,7 +392,12 @@ export class Player extends EventTarget {
       this.next(true);
     });
     const setState = (s) => { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = s; };
-    a.addEventListener('play', () => { setState('playing'); this.emit('state'); });
+    a.addEventListener('play', () => {
+      if (this.pendingResume == null && a.muted) a.muted = false; // muted only while resuming
+      setState('playing');
+      this.emit('state');
+    });
+    a.addEventListener('playing', () => { if (this.pendingResume == null && a.muted) setTimeout(() => { if (this.pendingResume == null) a.muted = false; }, 0); });
     a.addEventListener('pause', () => { setState('paused'); this.save(); this.saveBookSpot(); this.flushListen(); this.emit('state'); });
     a.addEventListener('loadedmetadata', () => this.fixDuration());
     a.addEventListener('seeked', () => { if (this.lastSeek) this.lastSeek.result = a.currentTime; });
@@ -522,8 +536,8 @@ export function setLoadMode(m) { localStorage.setItem('encore.loadMode', m); }
 
 // The track as saved in the database, without the fields the library adds when it loads.
 export function storedTrack(t) {
-  const { primary, owner, albumKey, art, artistKey, isBook, ...stored } = t;
-  return stored;
+  const { primary, owner, albumKey, art, artistKey, isBook, orig, ...stored } = t;
+  return orig ? { ...stored, ...orig } : stored; // never save your edits over the file's own tags
 }
 
 function isLastChapter(lib, t) {

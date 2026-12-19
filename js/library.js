@@ -86,7 +86,9 @@ export function buildLibrary(trackList, overrides = {}) {
   const albums = new Map();
   for (const [titleKey, list] of byTitle) {
     const hasTitle = !titleKey.startsWith('\u0000');
-    const isShow = hasTitle && list.some((t) => SHOW_TEXT.test(t.album) || SHOW_TEXT.test(t.albumArtist || '') || SHOW_GENRE.test(t.genre || ''));
+    const autoShow = hasTitle && list.some((t) => SHOW_TEXT.test(t.album) || SHOW_TEXT.test(t.albumArtist || '') || SHOW_GENRE.test(t.genre || ''));
+    const showChoice = (overrides.shows || {})[titleKey]; // your "Mark as musical" choice wins
+    const isShow = hasTitle && (showChoice !== undefined ? !!showChoice : autoShow);
     let groups;
     if (isShow) groups = [list];
     else {
@@ -108,6 +110,7 @@ export function buildLibrary(trackList, overrides = {}) {
         || (g.some((t) => isVarious(t.albumArtist)) || (isShow && !isBook) ? 'Various Artists' : mostCommon(g.map((t) => t.primary)));
       const album = {
         key,
+        titleKey, autoShow,
         isBook,
         autoBook: looksLikeBook(g),
         title: hasTitle ? g[0].album : isBook ? g[0].title : 'Unknown Album',
@@ -139,6 +142,7 @@ export function buildLibrary(trackList, overrides = {}) {
     let key, name, kind = null;
     if (al.show) { key = 'show:' + norm(al.show); name = al.show; kind = al.showKind; }
     else { name = t.owner || t.primary; key = 'ar:' + norm(name); }
+    key = mergedKey(key, overrides.artistMerge); // "Merge with another artist" choices
     t.artistKey = key;
     if (!artists.has(key)) artists.set(key, { key, names: [], trackIds: [], albumKeys: new Set(), kind });
     const a = artists.get(key);
@@ -147,7 +151,8 @@ export function buildLibrary(trackList, overrides = {}) {
     a.albumKeys.add(t.albumKey);
   }
   for (const a of artists.values()) {
-    a.name = mostCommon(a.names);
+    a.autoName = mostCommon(a.names);
+    a.name = (overrides.artistNames || {})[a.key] || a.autoName; // "Rename artist" choice
     delete a.names;
     a.albumKeys = [...a.albumKeys].sort((x, y) => {
       const A = albums.get(x), B = albums.get(y);
@@ -178,6 +183,14 @@ export function buildLibrary(trackList, overrides = {}) {
     bookDuration: bookList.reduce((s, b) => s + b.duration, 0),
     totalBytes: trackList.reduce((s, t) => s + (t.size || 0), 0),
   };
+}
+
+// Follows "merge A into B" choices (and B into C…) to the artist everything ends up under.
+export function mergedKey(key, merges) {
+  if (!merges) return key;
+  const seen = new Set([key]);
+  while (merges[key] && !seen.has(merges[key])) { key = merges[key]; seen.add(key); }
+  return key;
 }
 
 // Audiobook clues: a Speech/Audiobook genre, .m4b files, an album that is mostly 20-minute-plus

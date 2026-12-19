@@ -52,6 +52,12 @@ Songs already imported are skipped and only the new ones are copied.
 - Settings → Get all lyrics looks up the whole library in the background, skipping songs
   already checked; pasted lyrics are included in backups.
 
+## 1.5 (Phase 5)
+- Fix your library by hand (Encore's copy only, never the files): rename or merge artists,
+  edit song or album details, mark/unmark albums as musicals; undo any of it in Settings
+- Backups now include all downloaded/pasted lyrics and every library fix
+- Fixed a song occasionally playing silently after pressing play on the lock screen
+
 ## Coming next
 5. Polish, a fix-the-tags screen, and stats backup
 

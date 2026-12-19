@@ -21,12 +21,12 @@ export async function makeBackup(lib) {
   let books = {};
   try { books = JSON.parse(localStorage.getItem(BOOKS_KEY) || '{}'); } catch { /* none */ }
   for (const spot of Object.values(books)) spot.src = idToSrc.get(spot.trackId) || spot.src || null;
-  // Lyrics you typed or pasted yourself (downloaded ones can simply be fetched again).
-  const pastedLyrics = (await db.entries('lyrics'))
-    .filter(([id, rec]) => rec && rec.source === 'pasted' && idToSrc.has(id))
-    .map(([id, rec]) => ({ src: idToSrc.get(id), text: rec.text || '', synced: rec.synced || '' }));
+  // Lyrics you downloaded or pasted (lyrics inside the song files come back with the files).
+  const lyrics = (await db.entries('lyrics'))
+    .filter(([id, rec]) => rec && rec.source !== 'embedded' && idToSrc.has(id))
+    .map(([id, rec]) => ({ src: idToSrc.get(id), text: rec.text || '', synced: rec.synced || '', source: rec.source || 'pasted', instrumental: !!rec.instrumental }));
   return {
-    pastedLyrics,
+    lyrics,
     app: 'Encore', format: 1, savedAt: new Date().toISOString(),
     playlists, plays, counters, books,
     overrides: kv.get('overrides') || { albums: {} },
@@ -87,14 +87,22 @@ export async function restoreBackup(data, lib) {
   }
   localStorage.setItem(BOOKS_KEY, JSON.stringify(books));
 
-  for (const l of data.pastedLyrics || []) {
+  // Lyrics: fill in songs that don't have any yet (older backups called these pastedLyrics).
+  report.lyrics = 0;
+  for (const l of [...(data.lyrics || []), ...(data.pastedLyrics || [])]) {
     const id = srcToId.get(l.src);
-    if (id && !(await db.get('lyrics', id))) await db.put('lyrics', { text: l.text, synced: l.synced, source: 'pasted', at: Date.now() }, id);
+    const cur = id ? await db.get('lyrics', id) : null;
+    if (id && (!cur || cur.source === 'embedded' && l.source === 'pasted')) {
+      await db.put('lyrics', { text: l.text, synced: l.synced, source: l.source || 'pasted', instrumental: !!l.instrumental, at: Date.now() }, id);
+      report.lyrics++;
+    }
   }
 
-  // Audiobooks/Music moves and the deleted-songs list.
-  const overrides = (await db.get('kv', 'overrides')) || { albums: {} };
-  overrides.albums = { ...(data.overrides && data.overrides.albums), ...overrides.albums };
+  // Library fixes (Audiobooks/Music moves, musical marks, artist merges and renames, song edits)
+  // and the deleted-songs list. Choices already made here win over the backup's.
+  const overrides = (await db.get('kv', 'overrides')) || {};
+  const from = data.overrides || {};
+  for (const k of ['albums', 'shows', 'artistMerge', 'mergeLabels', 'artistNames', 'tracks']) overrides[k] = { ...(from[k] || {}), ...(overrides[k] || {}) };
   await db.put('kv', overrides, 'overrides');
   const deleted = new Set([...((await db.get('kv', 'deletedKeys')) || []), ...(data.deletedKeys || [])]);
   await db.put('kv', [...deleted], 'deletedKeys');

@@ -1,7 +1,7 @@
 // app.js — Encore's screens: tabs, library pages, mini player, Now Playing, art zoom, import.
 
 import * as db from './db.js';
-import { buildLibrary, search, sortLetter } from './library.js';
+import { buildLibrary, search, sortLetter, mergedKey } from './library.js';
 import { importFiles, sourceKey } from './importer.js';
 import { Player, getBookSpots, setBookSpot, loadMode, setLoadMode } from './player.js';
 import { icons } from './icons.js';
@@ -10,7 +10,7 @@ import { makeBackup, restoreBackup } from './backup.js';
 import { PERIODS, loadHistory, computeStats, libraryStats, wrappedYears, computeWrapped } from './stats.js';
 import * as ly from './lyrics.js';
 
-const APP_VERSION = '1.4.2';
+const APP_VERSION = '1.5.0';
 
 // ---------- state ----------
 
@@ -804,7 +804,11 @@ function viewArtist(p) {
       const mine = al.trackIds.filter((id) => lib.tracks.get(id).artistKey === a.key).length;
       return albumCard(al, [al.year, mine < al.trackIds.length ? plural(mine, 'song') : ''].filter(Boolean).join(' · ') || al.artistName);
     }).join('')}</div>
-    ${a.kind ? '' : `<div class="move-box"><button class="link-btn" data-act="move-artist-books" data-key="${esc(a.key)}">Is this an author? Move all to Audiobooks</button></div>`}`;
+    <div class="move-box">
+      <button class="link-btn" data-act="rename-artist" data-key="${esc(a.key)}">${a.kind ? 'Rename show' : 'Rename artist'}</button>
+      ${a.kind ? '' : `<button class="link-btn" data-act="merge-artist" data-key="${esc(a.key)}">Same artist as another entry? Merge</button>
+      <button class="link-btn" data-act="move-artist-books" data-key="${esc(a.key)}">Is this an author? Move all to Audiobooks</button>`}
+    </div>`;
 }
 
 function viewAlbum(p) {
@@ -831,7 +835,11 @@ function viewAlbum(p) {
     ${playButtons()}
     <div class="tracks">${rows}</div>
     <p class="hint pad">${plural(al.trackIds.length, 'song')}, ${fmtLong(al.duration)}</p>
-    <div class="move-box"><button class="link-btn" data-act="move-book" data-key="${esc(al.key)}">Is this an audiobook? Move to Audiobooks</button></div>`;
+    <div class="move-box">
+      <button class="link-btn" data-act="edit-album" data-key="${esc(al.key)}">Edit album details</button>
+      <button class="link-btn" data-act="toggle-musical" data-key="${esc(al.key)}">${al.show ? 'Not a musical? Move back to its artists' : 'Is this a musical or soundtrack? Mark as musical'}</button>
+      <button class="link-btn" data-act="move-book" data-key="${esc(al.key)}">Is this an audiobook? Move to Audiobooks</button>
+    </div>`;
 }
 
 // ---------- settings / import ----------
@@ -862,6 +870,7 @@ async function viewSettings() {
       <p class="hint">${fmtLong(lib.totalDuration)} of music${lib.bookList.length ? ` · ${fmtLong(lib.bookDuration)} of audiobooks` : ''} · ${fmtBytes(lib.totalBytes)}</p>
       <p class="hint" id="storageLine">Checking storage…</p>
     </div>
+    ${fixesPanel()}
     <div class="panel">
       <h2>Lyrics</h2>
       <p class="hint" id="lyricsLine">${lyricsJob && lyricsJob.running ? `Checking ${lyricsJob.done.toLocaleString()} of ${lyricsJob.total.toLocaleString()}…` : `${lib.songList.filter((id) => haveLyrics.has(id)).length.toLocaleString()} of ${lib.songList.length.toLocaleString()} songs have lyrics saved.`}</p>
@@ -871,7 +880,7 @@ async function viewSettings() {
     </div>
     <div class="panel">
       <h2>Backup</h2>
-      <p class="hint">Saves your playlists, listening history, audiobook spots and other choices to a small file (not the music itself). Restore it in a fresh Encore after importing your music again.</p>
+      <p class="hint">Saves your playlists, listening history, lyrics, audiobook spots and library fixes to a small file (not the music itself). Restore it in a fresh Encore after importing your music again.</p>
       <button class="big-btn secondary" data-act="backup-save">${icons.folder}<span>Save a backup</span></button>
       <label class="big-btn secondary">${icons.sync}<span>Restore a backup</span>
         <input type="file" id="pickBackup" accept="application/json,.json" hidden></label>
@@ -978,7 +987,7 @@ async function restoreFromFile(file) {
     await reloadLibrary();
     refreshLyricsSet();
     const lines = [
-      `Restored ${plural(r.playlists, 'playlist')}, ${plural(r.plays, 'play')} of listening history and ${plural(r.books, 'audiobook spot')}.`,
+      `Restored ${plural(r.playlists, 'playlist')}, ${plural(r.plays, 'play')} of listening history, lyrics for ${plural(r.lyrics || 0, 'song')} and ${plural(r.books, 'audiobook spot')}, plus your library fixes.`,
     ];
     if (r.songsMissing) lines.push(`${plural(r.songsMissing, 'playlist song')} weren't found. Import the rest of your music, then restore the same backup again to fill them in.`);
     alert(lines.join('\n\n'));
@@ -1101,6 +1110,14 @@ async function reloadLibrary() {
   overrides = (await db.get('kv', 'overrides')) || { albums: {} };
   deletedKeys = (await db.get('kv', 'deletedKeys')) || [];
   await pl.loadPlaylists();
+  // Your "Edit song details" changes, matched by file so they survive a re-import.
+  const edits = overrides.tracks || {};
+  for (const t of all) {
+    const e = edits[t.srcKey || sourceKey(t.fileName, t.size)];
+    if (!e) continue;
+    t.orig = Object.fromEntries(EDIT_FIELDS.map((f) => [f, t[f]]));
+    Object.assign(t, e);
+  }
   lib = buildLibrary(all, overrides);
   for (const id of TABS.map((t) => t.id)) {
     stacks[id] = stacks[id].filter((p) => (p.view !== 'artist' || lib.artists.has(p.key)) && ((p.view !== 'album' && p.view !== 'book') || lib.albums.has(p.key)));
@@ -1397,6 +1414,7 @@ function openMenu(type, key, extra = {}) {
     if (al) add('album', 'album', 'Go to Album', () => goTo({ view: 'album', key: al.key }));
     const ar = lib.artists.get(t.artistKey);
     if (ar) add('artist', ar.kind ? 'musicals' : 'artists', ar.kind ? 'Go to Show' : 'Go to Artist', () => openArtist(ar.key));
+    add('edit', 'edit', 'Edit Song Details', () => editSong(t.id));
     add('del', 'trash', 'Delete from Encore', () => deleteFromEncore(ids, `"${t.title}"`), 'danger');
   } else if (type === 'album') {
     const al = lib.albums.get(key);
@@ -1408,6 +1426,8 @@ function openMenu(type, key, extra = {}) {
     add('pl', 'addList', 'Add to a Playlist…', () => pickPlaylist(ids));
     const ar = lib.artists.get(lib.tracks.get(al.trackIds[0]).artistKey);
     if (ar && !(ar.kind && ar.albumKeys.length === 1)) add('artist', ar.kind ? 'musicals' : 'artists', ar.kind ? 'Go to Show' : 'Go to Artist', () => openArtist(ar.key));
+    add('editalbum', 'edit', 'Edit Album Details', () => editAlbum(al.key));
+    add('musical', 'musicals', al.show ? 'Not a Musical' : 'Mark as Musical', () => toggleMusical(al.key));
     add('del', 'trash', 'Delete Album from Encore', () => deleteFromEncore(ids, `the album "${al.title}"`), 'danger');
   } else if (type === 'artist') {
     const a = lib.artists.get(key);
@@ -1417,6 +1437,8 @@ function openMenu(type, key, extra = {}) {
     add('next', 'playNext', 'Play Next', () => { player.playNext(ids, a.name); toast(`${a.name} will play next.`); });
     add('last', 'playLast', 'Play Last', () => { player.playLast(ids, a.name); toast(`${a.name} added to Up Next.`); });
     add('pl', 'addList', 'Add to a Playlist…', () => pickPlaylist(ids));
+    add('rename', 'edit', a.kind ? 'Rename Show' : 'Rename Artist', () => renameArtist(a.key));
+    if (!a.kind) add('merge', 'artists', 'Merge with Another Artist…', () => mergeArtist(a.key));
   } else if (type === 'playlist') {
     const p = pl.getPlaylist(key);
     if (!p) return;
@@ -1860,6 +1882,161 @@ function updateJobUI() {
 }
 jobBar.addEventListener('click', (e) => { if (e.target.closest('[data-job="stop"]') && lyricsJob) { lyricsJob.stop = true; updateJobUI(); } });
 
+// ---------- fixing the library by hand ----------
+// Everything here is saved in `overrides` (and so in backups):
+//   tracks[srcKey]   — edited song details        artistMerge[fromKey] = intoKey
+//   artistNames[key] — renamed artists             shows[albumTitleKey] = true | false
+
+const EDIT_FIELDS = ['title', 'artist', 'albumArtist', 'album', 'trackNo', 'discNo', 'year', 'genre'];
+
+async function saveOverrides(message) {
+  await db.put('kv', overrides, 'overrides');
+  await reloadLibrary();
+  if (message) toast(message);
+}
+
+function editSong(id) {
+  const t = lib.tracks.get(id);
+  if (!t) return;
+  const field = (f, label, type = 'text') => `<label class="ed-field"><span>${label}</span><input data-f="${f}" type="${type}" ${type === 'number' ? 'inputmode="numeric" min="0"' : ''} value="${esc(t[f] ?? '')}" autocomplete="off" autocorrect="off"></label>`;
+  openSheet(`
+    <div class="sheet-title">Edit song details</div>
+    <div class="sheet-group ed-form">
+      ${field('title', 'Title')}${field('artist', 'Artist')}${field('album', 'Album')}${field('albumArtist', 'Album artist')}
+      <div class="ed-row">${field('trackNo', 'Track', 'number')}${field('discNo', 'Disc', 'number')}${field('year', 'Year')}</div>
+      ${field('genre', 'Genre')}
+      <p class="hint ed-note">Changes Encore's copy only. The file in your foobar folder isn't touched.</p>
+    </div>
+    <div class="sheet-group">
+      <button class="sheet-item" data-pick="save">${icons.edit}<span>Save</span></button>
+      ${t.orig ? `<button class="sheet-item" data-pick="reset">${icons.sync}<span>Undo my edits</span></button>` : ''}
+    </div>
+    <div class="sheet-group"><button class="sheet-item cancel" data-pick="cancel">Cancel</button></div>`, async (pick) => {
+    const key = t.srcKey || sourceKey(t.fileName, t.size);
+    overrides.tracks ||= {};
+    if (pick === 'reset') { delete overrides.tracks[key]; await saveOverrides('Back to the details from the file.'); return; }
+    if (pick !== 'save') return;
+    const orig = t.orig || Object.fromEntries(EDIT_FIELDS.map((f) => [f, t[f]]));
+    const changes = {};
+    for (const input of sheet.querySelectorAll('[data-f]')) {
+      const f = input.dataset.f;
+      let v = input.value.trim();
+      if (f === 'trackNo' || f === 'discNo') v = parseInt(v, 10) || 0;
+      if (String(v) !== String(orig[f] ?? '')) changes[f] = v;
+    }
+    if (Object.keys(changes).length) overrides.tracks[key] = changes; else delete overrides.tracks[key];
+    await saveOverrides('Song details saved.');
+  });
+  // Typing in the fields shouldn't trigger press-and-hold or close the sheet.
+  sheet.querySelector('input')?.focus({ preventScroll: true });
+}
+
+// Edit the album title / album artist / year / genre for every song on an album at once.
+function editAlbum(key) {
+  const al = lib.albums.get(key);
+  if (!al) return;
+  const field = (f, label, value) => `<label class="ed-field"><span>${label}</span><input data-f="${f}" value="${esc(value ?? '')}" autocomplete="off" autocorrect="off"></label>`;
+  const first = lib.tracks.get(al.trackIds[0]);
+  openSheet(`
+    <div class="sheet-title">Edit album details</div>
+    <div class="sheet-group ed-form">
+      ${field('album', 'Album', al.title)}${field('albumArtist', 'Album artist', first.albumArtist || al.artistName)}
+      <div class="ed-row">${field('year', 'Year', al.year)}${field('genre', 'Genre', al.genre)}</div>
+      <p class="hint ed-note">Applies to all ${plural(al.trackIds.length, 'song')}. Your foobar files aren't touched.</p>
+    </div>
+    <div class="sheet-group"><button class="sheet-item" data-pick="save">${icons.edit}<span>Save</span></button></div>
+    <div class="sheet-group"><button class="sheet-item cancel" data-pick="cancel">Cancel</button></div>`, async (pick) => {
+    if (pick !== 'save') return;
+    const vals = Object.fromEntries([...sheet.querySelectorAll('[data-f]')].map((i) => [i.dataset.f, i.value.trim()]));
+    overrides.tracks ||= {};
+    for (const id of al.trackIds) {
+      const t = lib.tracks.get(id);
+      const k = t.srcKey || sourceKey(t.fileName, t.size);
+      const orig = t.orig || Object.fromEntries(EDIT_FIELDS.map((f) => [f, t[f]]));
+      const changes = { ...(overrides.tracks[k] || {}) };
+      for (const [f, v] of Object.entries(vals)) {
+        if (f === 'albumArtist' && v === al.artistName && !orig.albumArtist) { delete changes[f]; continue; }
+        if (String(v) !== String(orig[f] ?? '')) changes[f] = v; else delete changes[f];
+      }
+      if (Object.keys(changes).length) overrides.tracks[k] = changes; else delete overrides.tracks[k];
+    }
+    await saveOverrides('Album details saved.');
+    const moved = lib.tracks.get(al.trackIds[0]);
+    if (moved) goTo({ view: 'album', key: moved.albumKey });
+  });
+}
+
+function toggleMusical(key) {
+  const al = lib.albums.get(key);
+  if (!al) return;
+  overrides.shows ||= {};
+  const makeShow = !al.show;
+  if (makeShow === al.autoShow) delete overrides.shows[al.titleKey]; else overrides.shows[al.titleKey] = makeShow;
+  saveOverrides(makeShow ? `"${al.title}" is now a musical.` : `"${al.title}" is back with its artists.`).then(() => {
+    const t = lib.tracks.get(al.trackIds[0]);
+    if (t) goTo({ view: 'album', key: t.albumKey });
+  });
+}
+
+async function renameArtist(key) {
+  const a = lib.artists.get(key);
+  if (!a) return;
+  const name = prompt(`Rename "${a.name}" to:`, a.name);
+  if (name === null) return;
+  overrides.artistNames ||= {};
+  if (!name.trim() || name.trim() === a.autoName) delete overrides.artistNames[key]; else overrides.artistNames[key] = name.trim();
+  await saveOverrides(`Renamed to "${name.trim() || a.autoName}".`);
+  render();
+}
+
+// Pick the artist to merge into, with a search box for big libraries.
+function mergeArtist(key) {
+  const a = lib.artists.get(key);
+  if (!a) return;
+  const others = lib.artistList.filter((x) => x.key !== key && !x.kind);
+  const rows = (q) => {
+    const n = (s) => s.toLowerCase();
+    const list = q ? others.filter((x) => n(x.name).includes(n(q))) : others;
+    return list.slice(0, 60).map((x) => `<button class="sheet-item" data-pick="${esc(x.key)}">${artTag(x.artId, 'sm round')}<span>${esc(x.name)}</span><small>${x.trackIds.length}</small></button>`).join('')
+      || '<p class="hint pad">No matching artists.</p>';
+  };
+  openSheet(`
+    <div class="sheet-title">Merge "${esc(a.name)}" into…</div>
+    <div class="sheet-group"><div class="search-box in-sheet">${icons.search}<input id="mergeSearch" type="search" placeholder="Find an artist" autocomplete="off"></div>
+      <div id="mergeList">${rows('')}</div></div>
+    <div class="sheet-group"><button class="sheet-item cancel" data-pick="cancel">Cancel</button></div>`, async (pick) => {
+    if (pick === 'cancel') return;
+    const into = lib.artists.get(pick);
+    if (!into || !confirm(`Show everything by "${a.name}" under "${into.name}"? You can undo this in Settings.`)) return;
+    overrides.artistMerge ||= {};
+    overrides.artistMerge[key] = pick;
+    overrides.mergeLabels ||= {};
+    overrides.mergeLabels[key] = a.name; // for showing the merge in Settings
+    await saveOverrides(`Merged into "${into.name}".`);
+    goTo({ view: 'artist', key: mergedKey(pick, overrides.artistMerge) });
+  });
+  hydrateArtIn(sheet);
+  const input = $('#mergeSearch');
+  input.addEventListener('input', () => { $('#mergeList').innerHTML = rows(input.value.trim()); hydrateArtIn(sheet); });
+}
+
+// Settings: list of fixes with undo buttons.
+function fixesPanel() {
+  const merges = Object.entries(overrides.artistMerge || {});
+  const names = Object.entries(overrides.artistNames || {});
+  const edits = Object.keys(overrides.tracks || {}).length;
+  const shows = Object.keys(overrides.shows || {}).length;
+  const nameOf = (k) => (lib.artists.get(k) || {}).name || k.replace(/^ar:/, '');
+  if (!merges.length && !names.length && !edits && !shows) return '';
+  return `<div class="panel">
+    <h2>Your library fixes</h2>
+    ${merges.map(([from, into]) => `<div class="fix-row"><span>Merged <b>${esc((overrides.mergeLabels || {})[from] || from.replace(/^ar:/, ''))}</b> into <b>${esc(nameOf(into))}</b></span><button class="link-btn" data-act="undo-merge" data-key="${esc(from)}">Undo</button></div>`).join('')}
+    ${names.map(([k, n]) => `<div class="fix-row"><span>Renamed to <b>${esc(n)}</b></span><button class="link-btn" data-act="undo-rename" data-key="${esc(k)}">Undo</button></div>`).join('')}
+    ${edits ? `<div class="fix-row"><span>${plural(edits, 'song')} with edited details</span><button class="link-btn" data-act="undo-edits">Undo all</button></div>` : ''}
+    ${shows ? `<div class="fix-row"><span>${plural(shows, 'album')} marked or unmarked as musicals</span><button class="link-btn" data-act="undo-shows">Undo all</button></div>` : ''}
+  </div>`;
+}
+
 // ---------- deleting from Encore ----------
 
 let deletedKeys = [];
@@ -1911,6 +2088,14 @@ document.addEventListener('click', (e) => {
     case 'q-jump': if (el.closest('#content')) player.playList(list, +el.dataset.i, { label }); break; // editable playlist rows
     case 'backup-save': saveBackup(); break;
     case 'lyrics-all': getAllLyrics(); break;
+    case 'edit-album': editAlbum(el.dataset.key); break;
+    case 'toggle-musical': toggleMusical(el.dataset.key); break;
+    case 'rename-artist': renameArtist(el.dataset.key); break;
+    case 'merge-artist': mergeArtist(el.dataset.key); break;
+    case 'undo-merge': delete overrides.artistMerge[el.dataset.key]; saveOverrides('Merge undone.'); break;
+    case 'undo-rename': delete overrides.artistNames[el.dataset.key]; saveOverrides('Name restored.'); break;
+    case 'undo-edits': if (confirm('Undo all your song detail edits?')) { overrides.tracks = {}; saveOverrides('Song details restored from the files.'); } break;
+    case 'undo-shows': overrides.shows = {}; saveOverrides('Musical marks undone.'); break;
     case 'diag-jump': if (player.current) player.seek(player.position + 30); break;
     case 'diag-mode': {
       setLoadMode(loadMode() === 'memory' ? 'stored' : 'memory');
